@@ -18,12 +18,82 @@ ACTIVE_VIDEO_ENABLED="$ACTIVE_DIR/goodbye_enabled"
 CANDIDATE_SPLASH="$ACTIVE_DIR/splash_candidate.img"
 STOCK_SPLASH="$BASE/splash_stock.img"
 
+SPLASH_DEV=""
+SPLASH_MIRROR_DEV=""
+
 mkdir -p "$BASE" "$BASE/themes" "$ACTIVE_DIR" "$BASE/cache" "$BASE/import_queue" 2>/dev/null
 chmod 777 "$BASE" "$BASE/themes" "$ACTIVE_DIR" "$BASE/cache" "$BASE/import_queue" 2>/dev/null
 
 log_msg() {
     echo "[$(date 2>/dev/null)] $1" >> "$LOG" 2>/dev/null
     chmod 666 "$LOG" 2>/dev/null
+}
+
+resolve_splash_devs() {
+    SPLASH_DEV=""
+    SPLASH_MIRROR_DEV=""
+
+    # 1. Prefer Android platform by-name symlinks (works across tcc803x, tcc897x, and other Gen5W boards)
+    for cand in /dev/block/platform/bdm/by-name/splash /dev/block/platform/*/by-name/splash /dev/block/by-name/splash; do
+        if [ -b "$cand" ]; then
+            SPLASH_DEV="$cand"
+            break
+        fi
+    done
+
+    for cand in /dev/block/platform/bdm/by-name/splash_mirror /dev/block/platform/*/by-name/splash_mirror /dev/block/by-name/splash_mirror; do
+        if [ -b "$cand" ]; then
+            SPLASH_MIRROR_DEV="$cand"
+            break
+        fi
+    done
+
+    # 2. Only fall back to legacy hardcoded partition numbers on explicitly identified tcc803x boards
+    if [ -z "$SPLASH_DEV" ] || [ -z "$SPLASH_MIRROR_DEV" ]; then
+        plat="$(getprop ro.board.platform 2>/dev/null)"
+        if [ "$plat" = "tcc803x" ]; then
+            if [ -z "$SPLASH_DEV" ] && [ -b "/dev/block/mmcblk0p7" ]; then
+                SPLASH_DEV="/dev/block/mmcblk0p7"
+            fi
+            if [ -z "$SPLASH_MIRROR_DEV" ] && [ -b "/dev/block/mmcblk0p20" ]; then
+                SPLASH_MIRROR_DEV="/dev/block/mmcblk0p20"
+            fi
+        fi
+    fi
+}
+
+has_splash_magic() {
+    [ -r "$1" ] || return 1
+    tmp_hdr="$BASE/.magic_chk.$$"
+    rm -f "$tmp_hdr" 2>/dev/null
+    dd if="$1" of="$tmp_hdr" bs=512 count=1 2>/dev/null
+    if [ ! -s "$tmp_hdr" ]; then
+        rm -f "$tmp_hdr" 2>/dev/null
+        return 1
+    fi
+    hdr="$(dd if="$tmp_hdr" bs=6 count=1 2>/dev/null)"
+    rm -f "$tmp_hdr" 2>/dev/null
+    [ "$hdr" = "splash" ]
+    return $?
+}
+
+is_valid_splash_file() {
+    [ -f "$1" ] || return 1
+    tmp_sz="$BASE/.sp_sz.$$"
+    rm -f "$tmp_sz" 2>/dev/null
+    ls -l "$1" 2>/dev/null | while read perms owner group size rest; do
+        echo "$size" > "$tmp_sz"
+    done
+    sz=""
+    if [ -f "$tmp_sz" ]; then
+        read -r sz < "$tmp_sz"
+        rm -f "$tmp_sz"
+    fi
+    if [ "$sz" != "16777216" ]; then
+        return 1
+    fi
+    has_splash_magic "$1"
+    return $?
 }
 
 is_mounted() {
@@ -77,16 +147,18 @@ mount_welcome_active() {
 
     # Check if WelcomeService already started before our bind-mount
     was_up=0
+    tmp_wup="$BASE/.w_up.$$"
+    rm -f "$tmp_wup" 2>/dev/null
     ps | while read user pid ppid vsize rss wchan pc state name extra; do
         case "$name" in
             *com.mobis.welcome*)
-                echo "1" > "$BASE/.w_up"
+                echo "1" > "$tmp_wup"
                 ;;
         esac
     done
-    if [ -f "$BASE/.w_up" ]; then
+    if [ -f "$tmp_wup" ]; then
         was_up=1
-        rm -f "$BASE/.w_up"
+        rm -f "$tmp_wup"
     fi
 
     changed=0
@@ -124,74 +196,33 @@ mount_welcome_active() {
     return 0
 }
 
-flash_splash_file() {
-    src="$1"
-    label="$2"
-    if [ ! -r "$src" ]; then
-        log_msg "ERROR: Splash image not found: $src"
-        echo "ERROR: Splash image not found: $src"
-        return 1
-    fi
-    if [ ! -b "/dev/block/mmcblk0p7" ] || [ ! -b "/dev/block/mmcblk0p20" ]; then
-        log_msg "ERROR: mmcblk0p7 or mmcblk0p20 missing"
-        echo "ERROR: Splash partitions not found"
-        return 1
-    fi
-
-    # Ensure stock backup exists before flashing anything
-    if [ ! -s "$STOCK_SPLASH" ]; then
-        if [ -s "/oem_data/boot_themes_splash_stock.img" ]; then
-            cp "/oem_data/boot_themes_splash_stock.img" "$STOCK_SPLASH" 2>/dev/null
-        else
-            dd if=/dev/block/mmcblk0p7 of="$STOCK_SPLASH" bs=65536 >> "$LOG" 2>&1
-        fi
-        chmod 644 "$STOCK_SPLASH" 2>/dev/null
-    fi
-
-    sz=""
-    ls -l "$src" | while read perms owner group size rest; do
-        echo "$size" > "$BASE/.sp_sz"
-    done
-    if [ -f "$BASE/.sp_sz" ]; then
-        read -r sz < "$BASE/.sp_sz"
-        rm -f "$BASE/.sp_sz"
-    fi
-    if [ "$sz" != "16777216" ]; then
-        log_msg "ERROR: Invalid splash size '$sz' (expected 16777216)"
-        echo "ERROR: Invalid splash size '$sz'"
-        return 1
-    fi
-
-    dd if="$src" of=/dev/block/mmcblk0p7 bs=65536 >> "$LOG" 2>&1
-    rc7=$?
-    dd if="$src" of=/dev/block/mmcblk0p20 bs=65536 >> "$LOG" 2>&1
-    rc20=$?
-    sync
-
-    cmp "$src" /dev/block/mmcblk0p7 >> "$LOG" 2>&1
-    c7=$?
-    cmp "$src" /dev/block/mmcblk0p20 >> "$LOG" 2>&1
-    c20=$?
-
-    if [ "$rc7" = "0" ] && [ "$rc20" = "0" ] && [ "$c7" = "0" ] && [ "$c20" = "0" ]; then
-        log_msg "[OK] Flashed & cmp-verified $label to mmcblk0p7 & mmcblk0p20"
-        echo "OK"
-        return 0
-    fi
-    log_msg "ERROR: Flash/verify mismatch (dd=$rc7/$rc20 cmp=$c7/$c20)"
-    echo "ERROR: Flash verification failed"
-    return 1
-}
-
 ensure_stock_captures() {
-    if [ ! -s "$STOCK_SPLASH" ]; then
-        if [ -s "/oem_data/boot_themes_splash_stock.img" ]; then
+    resolve_splash_devs
+
+    if [ -e "$STOCK_SPLASH" ] && ! is_valid_splash_file "$STOCK_SPLASH"; then
+        log_msg "WARN: Removing invalid stock splash backup ($STOCK_SPLASH) for clean re-capture"
+        rm -f "$STOCK_SPLASH" 2>/dev/null
+    fi
+
+    if ! is_valid_splash_file "$STOCK_SPLASH"; then
+        if is_valid_splash_file "/oem_data/boot_themes_splash_stock.img"; then
             cp "/oem_data/boot_themes_splash_stock.img" "$STOCK_SPLASH" 2>/dev/null
-        elif [ -b "/dev/block/mmcblk0p7" ]; then
-            dd if=/dev/block/mmcblk0p7 of="$STOCK_SPLASH" bs=65536 >> "$LOG" 2>&1
+        elif [ -n "$SPLASH_DEV" ] && [ -b "$SPLASH_DEV" ] && has_splash_magic "$SPLASH_DEV"; then
+            stock_tmp="$STOCK_SPLASH.tmp.$$"
+            dd if="$SPLASH_DEV" of="$stock_tmp" bs=65536 >> "$LOG" 2>&1
+            if is_valid_splash_file "$stock_tmp"; then
+                mv "$stock_tmp" "$STOCK_SPLASH" 2>>"$LOG"
+                log_msg "[OK] Captured factory splash from $SPLASH_DEV -> $STOCK_SPLASH"
+            else
+                rm -f "$stock_tmp" 2>/dev/null
+                log_msg "ERROR: Capture from $SPLASH_DEV failed 16 MiB + splash magic check"
+            fi
+        else
+            log_msg "ERROR: Could not locate valid splash partition (platform=$(getprop ro.board.platform 2>/dev/null))"
         fi
         chmod 644 "$STOCK_SPLASH" 2>/dev/null
     fi
+
     if [ ! -s "$BASE/WelcomeGoodbye_stock.apk" ] && ! is_mounted "$TARGET_APK" && [ -f "$TARGET_APK" ]; then
         cp "$TARGET_APK" "$BASE/WelcomeGoodbye_stock.apk" 2>/dev/null
         chmod 644 "$BASE/WelcomeGoodbye_stock.apk" 2>/dev/null
@@ -200,6 +231,76 @@ ensure_stock_captures() {
         cp "$TARGET_ODEX" "$BASE/WelcomeGoodbye_stock.odex" 2>/dev/null
         chmod 644 "$BASE/WelcomeGoodbye_stock.odex" 2>/dev/null
     fi
+}
+
+flash_splash_file() {
+    src="$1"
+    label="$2"
+    if [ ! -r "$src" ]; then
+        log_msg "ERROR: Splash image not found: $src"
+        echo "ERROR: Splash image not found: $src"
+        return 1
+    fi
+    if ! is_valid_splash_file "$src"; then
+        log_msg "ERROR: Invalid splash image (must be 16777216 bytes with splash magic): $src"
+        echo "ERROR: Invalid splash image size or header"
+        return 1
+    fi
+
+    resolve_splash_devs
+    if [ -z "$SPLASH_DEV" ] || [ ! -b "$SPLASH_DEV" ]; then
+        log_msg "ERROR: Splash partition not found (platform=$(getprop ro.board.platform 2>/dev/null))"
+        echo "ERROR: Splash partition not found"
+        return 1
+    fi
+
+    # Hard safety guard: verify target block device(s) genuinely contain a splash header before ANY write!
+    if ! has_splash_magic "$SPLASH_DEV"; then
+        log_msg "ERROR: Refusing to flash $SPLASH_DEV — target does not start with 'splash' magic!"
+        echo "ERROR: Target splash partition failed safety header check"
+        return 1
+    fi
+    if [ -n "$SPLASH_MIRROR_DEV" ]; then
+        if [ ! -b "$SPLASH_MIRROR_DEV" ] || ! has_splash_magic "$SPLASH_MIRROR_DEV"; then
+            log_msg "ERROR: Refusing to flash $SPLASH_MIRROR_DEV — mirror target failed 'splash' magic check!"
+            echo "ERROR: Target splash_mirror partition failed safety header check"
+            return 1
+        fi
+    fi
+
+    # Ensure valid stock backup exists before flashing anything
+    ensure_stock_captures
+    if ! is_valid_splash_file "$STOCK_SPLASH"; then
+        log_msg "ERROR: Aborting flash because valid factory splash backup could not be verified"
+        echo "ERROR: Factory splash backup verification failed"
+        return 1
+    fi
+
+    dd if="$src" of="$SPLASH_DEV" bs=65536 >> "$LOG" 2>&1
+    rc_main=$?
+    rc_mir=0
+    if [ -n "$SPLASH_MIRROR_DEV" ]; then
+        dd if="$src" of="$SPLASH_MIRROR_DEV" bs=65536 >> "$LOG" 2>&1
+        rc_mir=$?
+    fi
+    sync
+
+    cmp "$src" "$SPLASH_DEV" >> "$LOG" 2>&1
+    c_main=$?
+    c_mir=0
+    if [ -n "$SPLASH_MIRROR_DEV" ]; then
+        cmp "$src" "$SPLASH_MIRROR_DEV" >> "$LOG" 2>&1
+        c_mir=$?
+    fi
+
+    if [ "$rc_main" = "0" ] && [ "$rc_mir" = "0" ] && [ "$c_main" = "0" ] && [ "$c_mir" = "0" ]; then
+        log_msg "[OK] Flashed & cmp-verified $label to $SPLASH_DEV & $SPLASH_MIRROR_DEV"
+        echo "OK"
+        return 0
+    fi
+    log_msg "ERROR: Flash/verify mismatch (dd=$rc_main/$rc_mir cmp=$c_main/$c_mir devs=$SPLASH_DEV,$SPLASH_MIRROR_DEV)"
+    echo "ERROR: Flash verification failed"
+    return 1
 }
 
 # Handle direct CLI invocations from the Boot Themes app via `/system/xbin/nemesis root -c "sh ... <CMD>"`
@@ -303,7 +404,7 @@ while true; do
         chmod 666 "$ACTIVE_VIDEO_ENABLED" 2>/dev/null
         unmount_welcome
         rm -f "$ACTIVE_APK" "$ACTIVE_ODEX" "$ACTIVE_DIR/boot_theme_id" "$ACTIVE_DIR/goodbye_theme_id" 2>/dev/null
-        if [ -s "$STOCK_SPLASH" ]; then
+        if is_valid_splash_file "$STOCK_SPLASH"; then
             flash_splash_file "$STOCK_SPLASH" "Factory Stock Boot Image (USB Kill-Switch)" >/dev/null 2>&1
         fi
         if [ -w "$usb_hit" ]; then

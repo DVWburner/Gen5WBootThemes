@@ -286,6 +286,8 @@ public static class BootThemeStoreClient
             item.OnBootPreviewUrl = ResolveSafeUrl(item.OnBootPreviewUrl, root);
             item.PowerOffPreviewUrl = ResolveSafeUrl(item.PowerOffPreviewUrl, root);
             item.PowerOffPosterUrl = ResolveSafeUrl(item.PowerOffPosterUrl, root);
+            item.WelcomePreviewUrl = ResolveSafeUrl(item.WelcomePreviewUrl, root);
+            item.WelcomePosterUrl = ResolveSafeUrl(item.WelcomePosterUrl, root);
         }
 
         var cats = new List<string>();
@@ -313,6 +315,9 @@ public static class BootThemeStoreClient
         string zipPath,
         BootThemeManifest manifest,
         string bearerToken,
+        byte[]? welcomePreviewBytes = null,
+        string? welcomePreviewExt = null,
+        byte[]? welcomePosterJpg = null,
         CancellationToken ct = default)
     {
         if (string.IsNullOrWhiteSpace(bearerToken))
@@ -332,6 +337,23 @@ public static class BootThemeStoreClient
 
         var metaContent = new StringContent(metadataJson, Encoding.UTF8, "application/json");
         form.Add(metaContent, "metadata");
+
+        if (manifest.HasWelcomeVideo)
+        {
+            if (welcomePreviewBytes is { Length: > 0 })
+            {
+                bool isGif = string.Equals(welcomePreviewExt, ".gif", StringComparison.OrdinalIgnoreCase);
+                var wpContent = new ByteArrayContent(welcomePreviewBytes);
+                wpContent.Headers.ContentType = new MediaTypeHeaderValue(isGif ? "image/gif" : "video/mp4");
+                form.Add(wpContent, "welcomePreview", isGif ? "preview_welcome.gif" : "preview_welcome.mp4");
+            }
+            if (welcomePosterJpg is { Length: > 0 })
+            {
+                var wPostContent = new ByteArrayContent(welcomePosterJpg);
+                wPostContent.Headers.ContentType = new MediaTypeHeaderValue("image/jpeg");
+                form.Add(wPostContent, "welcomePoster", "preview_welcome_poster.jpg");
+            }
+        }
 
         using var req = new HttpRequestMessage(HttpMethod.Post, uploadEndpoint) { Content = form };
         req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", bearerToken.Trim());

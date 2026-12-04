@@ -192,6 +192,10 @@
                                 </Viewbox>
                                 <TextBlock x:Name="TxtVideoPlaceholder" Text="No Goodbye Video converted yet (1920×720 Silent H.264)"
                                            Foreground="{StaticResource TextSecondaryBrush}" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                <Border x:Name="BadgeVideoMode" Visibility="Collapsed" Background="#C00F172A" CornerRadius="4" Padding="8,3"
+                                        HorizontalAlignment="Left" VerticalAlignment="Top" Margin="8">
+                                    <TextBlock x:Name="TxtVideoModeBadge" Text="GOODBYE VIDEO" FontSize="10.5" FontWeight="Bold" Foreground="{StaticResource AccentCyanBrush}" />
+                                </Border>
                             </Grid>
                         </Border>
 
@@ -263,8 +267,10 @@
 
                             <WrapPanel Margin="0,0,0,8">
                                 <Button x:Name="BtnConvertVideo" Content="Convert &amp; Build Previews" Click="BtnConvertVideo_Click"
-                                        Style="{StaticResource SuccessGreenButton}" Margin="0,0,8,0" />
-                                <Button Content="Play / Pause Preview" Click="BtnTogglePlay_Click" Style="{StaticResource DarkButton}" />
+                                        Style="{StaticResource SuccessGreenButton}" Margin="0,0,8,4" />
+                                <Button Content="Play / Pause Preview" Click="BtnTogglePlay_Click" Style="{StaticResource DarkButton}" Margin="0,0,8,4" />
+                                <Button x:Name="BtnSwitchVideoPreview" Content="Show Welcome Preview" Click="BtnSwitchVideoPreview_Click"
+                                        Style="{StaticResource PrimaryCyanButton}" Visibility="Collapsed" Margin="0,0,0,4" />
                             </WrapPanel>
 
                             <TextBlock x:Name="TxtVideoStats" Text="Converts any MP4/MOV/MKV/WEBM to silent 1920×720 H.264 + 960×360 GIF &amp; poster."

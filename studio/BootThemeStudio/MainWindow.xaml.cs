@@ -31,6 +31,8 @@ public partial class MainWindow : Window
     private string? _goodbyeInputPath;
     private string? _welcomeInputPath;
     private BitmapSource? _rawVideoSampleFrame;
+    private BitmapSource? _rawWelcomeSampleFrame;
+    private bool _previewingWelcomeVideo;
     private ProcessedVideoAssets? _processedVideoAssets;
 
     public MainWindow()
@@ -199,10 +201,14 @@ public partial class MainWindow : Window
         _goodbyeInputPath = null;
         _welcomeInputPath = null;
         _rawVideoSampleFrame = null;
+        _rawWelcomeSampleFrame = null;
+        _previewingWelcomeVideo = false;
         _processedVideoAssets = null;
         SldVideoPanX.Value = 0;
         SldVideoPanY.Value = 0;
         ImgVideoPoster.Source = null;
+        BadgeVideoMode.Visibility = Visibility.Collapsed;
+        BtnSwitchVideoPreview.Visibility = Visibility.Collapsed;
         TxtGoodbyeSource.Text = "Source: (none)";
         TxtWelcomeSource.Text = "Welcome: (none)";
         TxtVideoPlaceholder.Visibility = Visibility.Visible;
@@ -415,6 +421,7 @@ public partial class MainWindow : Window
 
         double trimStart = double.TryParse(TxtTrimStart.Text.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out double ts) ? Math.Max(0, ts) : 0;
         string picked = dlg.FileName;
+        _previewingWelcomeVideo = false;
         _rawVideoSampleFrame = await Task.Run(() => MediaProcessorService.ExtractRawVideoFrame(picked, trimStart + 0.5));
         UpdateLiveVideoCropPreview();
 
@@ -436,14 +443,17 @@ public partial class MainWindow : Window
 
     private void UpdateLiveVideoCropPreview()
     {
-        if (_rawVideoSampleFrame == null || ImgVideoPoster == null || CmbVideoCropMode == null)
+        BitmapSource? frame = (_previewingWelcomeVideo && _rawWelcomeSampleFrame != null)
+            ? _rawWelcomeSampleFrame
+            : _rawVideoSampleFrame;
+        if (frame == null || ImgVideoPoster == null || CmbVideoCropMode == null)
             return;
 
         // Show live cropped still frame while adjusting pan/mode (stops looping old transcode so pan movement is visible!)
         StopMediaPreview();
         var mode = CmbVideoCropMode.SelectedIndex == 1 ? ImageCropMode.FitLetterbox : ImageCropMode.CoverFill;
         var preview960 = MediaProcessorService.RenderCroppedOrFitted(
-            _rawVideoSampleFrame,
+            frame,
             960,
             360,
             mode,
@@ -452,6 +462,10 @@ public partial class MainWindow : Window
 
         ImgVideoPoster.Source = preview960;
         TxtVideoPlaceholder.Visibility = Visibility.Collapsed;
+        BadgeVideoMode.Visibility = Visibility.Visible;
+        TxtVideoModeBadge.Text = (_previewingWelcomeVideo && _rawWelcomeSampleFrame != null)
+            ? "WELCOME VIDEO (FRAMING)"
+            : "GOODBYE VIDEO (FRAMING)";
 
         if (_processedVideoAssets != null)
         {
@@ -460,16 +474,34 @@ public partial class MainWindow : Window
         }
     }
 
-    private void BtnPickWelcomeVideo_Click(object sender, RoutedEventArgs e)
+    private async void BtnPickWelcomeVideo_Click(object sender, RoutedEventArgs e)
     {
         var dlg = new OpenFileDialog
         {
             Title = "Choose Separate Door-Open Welcome Video",
-            Filter = "Video Files (*.mp4;*.mov;*.mkv;*.webm;*.avi;*.wmv)|*.mp4;*.mov;*.mkv;*.webm;*.avi;*.wmv|All Files (*.*)|*.*"
+            Filter = "Video Files (*.mp4;*.mov;*.mkv;*.webm;*.avi;*.wmv;*.gif)|*.mp4;*.mov;*.mkv;*.webm;*.avi;*.wmv;*.gif|All Files (*.*)|*.*"
         };
         if (dlg.ShowDialog(this) != true) return;
         _welcomeInputPath = dlg.FileName;
         TxtWelcomeSource.Text = "Welcome: " + Path.GetFileName(dlg.FileName);
+
+        double trimStart = double.TryParse(TxtTrimStart.Text.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out double ts) ? Math.Max(0, ts) : 0;
+        string picked = dlg.FileName;
+        _rawWelcomeSampleFrame = await Task.Run(() => MediaProcessorService.ExtractRawVideoFrame(picked, trimStart + 0.5));
+        if (_rawWelcomeSampleFrame != null)
+        {
+            _previewingWelcomeVideo = true;
+            UpdateLiveVideoCropPreview();
+            TxtStatusBar.Text = $"Loaded Welcome Video '{Path.GetFileName(picked)}' ({_rawWelcomeSampleFrame.PixelWidth}×{_rawWelcomeSampleFrame.PixelHeight}). Click 'Convert & Build Previews' to generate both Goodbye & Welcome previews.";
+        }
+    }
+
+    private void BtnSwitchVideoPreview_Click(object sender, RoutedEventArgs e)
+    {
+        if (_processedVideoAssets == null || string.IsNullOrWhiteSpace(_processedVideoAssets.WelcomeMp4Path))
+            return;
+        _previewingWelcomeVideo = !_previewingWelcomeVideo;
+        ShowProcessedVideoInUi(_processedVideoAssets);
     }
 
     private async void BtnConvertVideo_Click(object sender, RoutedEventArgs e)
@@ -505,8 +537,11 @@ public partial class MainWindow : Window
                 panY,
                 prog);
 
+            _previewingWelcomeVideo = false;
             ShowProcessedVideoInUi(_processedVideoAssets);
-            TxtStatusBar.Text = "Video conversion & preview generation complete!";
+            TxtStatusBar.Text = _processedVideoAssets.HasWelcomePreview
+                ? "Converted Goodbye & Welcome videos + generated 960×360 previews & posters for both!"
+                : "Video conversion & preview generation complete!";
         }
         catch (Exception ex)
         {
@@ -521,18 +556,42 @@ public partial class MainWindow : Window
 
     private void ShowProcessedVideoInUi(ProcessedVideoAssets assets)
     {
-        ImgVideoPoster.Source = assets.PosterBitmap;
+        bool hasWelcome = !string.IsNullOrWhiteSpace(assets.WelcomeMp4Path) && File.Exists(assets.WelcomeMp4Path);
+        if (!hasWelcome) _previewingWelcomeVideo = false;
+
+        BtnSwitchVideoPreview.Visibility = hasWelcome ? Visibility.Visible : Visibility.Collapsed;
+        BtnSwitchVideoPreview.Content = _previewingWelcomeVideo ? "Show Goodbye Preview" : "Show Welcome Preview";
+        BadgeVideoMode.Visibility = Visibility.Visible;
+        TxtVideoModeBadge.Text = _previewingWelcomeVideo ? "WELCOME VIDEO" : "GOODBYE VIDEO";
+
+        ImgVideoPoster.Source = (_previewingWelcomeVideo && assets.WelcomePosterBitmap != null)
+            ? assets.WelcomePosterBitmap
+            : assets.PosterBitmap;
         TxtVideoPlaceholder.Visibility = Visibility.Collapsed;
 
         long mp4Bytes = new FileInfo(assets.GoodbyeMp4Path).Length;
-        TxtVideoStats.Text =
-            $"Ready ({assets.EngineUsed}) • {assets.DurationMs / 1000.0:0.1}s silent H.264: {mp4Bytes / (1024.0 * 1024.0):0.##} MB  |  " +
-            $"Preview {assets.PreviewExtension}: {assets.PreviewGifOrMp4Bytes.Length / 1024.0:0.#} KB  |  " +
-            $"Poster: {assets.Poster960Jpg.Length / 1024.0:0.#} KB";
+        string stats =
+            $"Ready ({assets.EngineUsed}) • Goodbye {assets.DurationMs / 1000.0:0.1}s: {mp4Bytes / (1024.0 * 1024.0):0.##} MB " +
+            $"(Prev {assets.PreviewExtension}: {assets.PreviewGifOrMp4Bytes.Length / 1024.0:0.#} KB, Poster: {assets.Poster960Jpg.Length / 1024.0:0.#} KB)";
+
+        if (hasWelcome && assets.WelcomeMp4Path != null)
+        {
+            long wBytes = new FileInfo(assets.WelcomeMp4Path).Length;
+            string wPrevInfo = assets.HasWelcomePreview
+                ? $"Prev {assets.WelcomePreviewExtension}: {assets.WelcomePreviewBytes!.Length / 1024.0:0.#} KB, Poster: {assets.WelcomePoster960Jpg!.Length / 1024.0:0.#} KB"
+                : "preview will be generated on upload";
+            stats += $"\nWelcome {(assets.WelcomeDurationMs ?? 0) / 1000.0:0.1}s: {wBytes / (1024.0 * 1024.0):0.##} MB ({wPrevInfo})";
+        }
+        TxtVideoStats.Text = stats;
+
+        string playPath = (_previewingWelcomeVideo && hasWelcome && assets.WelcomeMp4Path != null)
+            ? assets.WelcomeMp4Path
+            : assets.GoodbyeMp4Path;
 
         try
         {
-            MediaPreview.Source = new Uri(assets.GoodbyeMp4Path, UriKind.Absolute);
+            MediaPreview.Stop();
+            MediaPreview.Source = new Uri(playPath, UriKind.Absolute);
             MediaPreview.Play();
             _isPlayingPreview = true;
         }
@@ -601,6 +660,9 @@ public partial class MainWindow : Window
                               && ChkSeparateWelcome.IsChecked == true
                               && !string.IsNullOrWhiteSpace(_processedVideoAssets?.WelcomeMp4Path),
             PowerOffDurationMs = ChkHasPowerOff.IsChecked == true ? _processedVideoAssets?.DurationMs : null,
+            WelcomeDurationMs = (ChkHasPowerOff.IsChecked == true && ChkSeparateWelcome.IsChecked == true)
+                                ? _processedVideoAssets?.WelcomeDurationMs
+                                : null,
             Resolution = "1920x720",
             MinAppVersion = "1.0.0",
             CompatibleVersions = ["1.0.0+"],
@@ -664,21 +726,53 @@ public partial class MainWindow : Window
             var manifest = CollectManifestFromUi();
             TxtId.Text = manifest.Id;
 
+            // If this theme has a separate Welcome video (e.g. opened from an existing .zip) and no Welcome preview
+            // was generated yet, synthesize the 960x360 Welcome preview + poster automatically before upload!
+            if (manifest.HasWelcomeVideo
+                && _processedVideoAssets != null
+                && !_processedVideoAssets.HasWelcomePreview
+                && !string.IsNullOrWhiteSpace(_processedVideoAssets.WelcomeMp4Path)
+                && File.Exists(_processedVideoAssets.WelcomeMp4Path))
+            {
+                TxtStatusBar.Text = "Generating 960×360 Welcome video preview & poster for store upload...";
+                double posterPct = double.TryParse(TxtPosterPct.Text.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out double pp)
+                    ? Math.Clamp(pp / 100.0, 0.05, 0.95)
+                    : 0.5;
+                var (wPosterJpg, wPosterBmp, wPrevBytes, wPrevExt, wDurMs) =
+                    await MediaProcessorService.BuildPreviewAndPosterForMp4Async(_processedVideoAssets.WelcomeMp4Path, _sessionWorkDir, posterPct);
+                _processedVideoAssets.WelcomePoster960Jpg = wPosterJpg;
+                _processedVideoAssets.WelcomePosterBitmap = wPosterBmp;
+                _processedVideoAssets.WelcomePreviewBytes = wPrevBytes;
+                _processedVideoAssets.WelcomePreviewExtension = wPrevExt;
+                _processedVideoAssets.WelcomeDurationMs = wDurMs;
+                manifest.WelcomeDurationMs = wDurMs;
+            }
+
             tempZip = Path.Combine(_sessionWorkDir, BootThemePackager.GetCanonicalZipFileName(manifest));
             TxtStatusBar.Text = "Building & validating Boot Theme package for upload...";
             BootThemePackager.BuildBootThemeZip(tempZip, manifest, _processedBootAssets, _processedVideoAssets);
 
             long mb = new FileInfo(tempZip).Length;
+            string welcomeNote = (manifest.HasWelcomeVideo && _processedVideoAssets?.HasWelcomePreview == true)
+                ? "\nIncludes separate Welcome Video preview + poster for the web storefront."
+                : "";
             var confirm = MessageBox.Show(
                 this,
-                $"Upload '{manifest.Name}' ({Path.GetFileName(tempZip)}, {mb / (1024.0 * 1024.0):0.##} MB) to market.ioniqthemes.com as @{_session.Username}?",
+                $"Upload '{manifest.Name}' ({Path.GetFileName(tempZip)}, {mb / (1024.0 * 1024.0):0.##} MB) to market.ioniqthemes.com as @{_session.Username}?{welcomeNote}",
                 "Confirm Store Upload",
                 MessageBoxButton.YesNo,
                 MessageBoxImage.Question);
             if (confirm != MessageBoxResult.Yes) return;
 
             TxtStatusBar.Text = $"Uploading {Path.GetFileName(tempZip)} to market.ioniqthemes.com...";
-            var resp = await BootThemeStoreClient.UploadBootThemeAsync(_storeUrl, tempZip, manifest, _session.Token);
+            var resp = await BootThemeStoreClient.UploadBootThemeAsync(
+                _storeUrl,
+                tempZip,
+                manifest,
+                _session.Token,
+                welcomePreviewBytes: manifest.HasWelcomeVideo ? _processedVideoAssets?.WelcomePreviewBytes : null,
+                welcomePreviewExt: manifest.HasWelcomeVideo ? _processedVideoAssets?.WelcomePreviewExtension : null,
+                welcomePosterJpg: manifest.HasWelcomeVideo ? _processedVideoAssets?.WelcomePoster960Jpg : null);
             TxtStatusBar.Text = resp.Message ?? "Uploaded successfully!";
             MessageBox.Show(
                 this,

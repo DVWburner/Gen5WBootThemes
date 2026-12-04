@@ -44,7 +44,22 @@ public partial class App : Application
         try
         {
             var vidAssets = MediaProcessorService.ConvertVideosAsync(
-                sampleMp4Path, null, tmpWork, 0, 2.0, 0.5, ImageCropMode.CoverFill, panX: 0.0, panY: -0.6).GetAwaiter().GetResult();
+                sampleMp4Path, sampleMp4Path, tmpWork, 0, 2.0, 0.5, ImageCropMode.CoverFill, panX: 0.0, panY: -0.6).GetAwaiter().GetResult();
+            if (!vidAssets.HasWelcomePreview || vidAssets.WelcomePreviewBytes == null || vidAssets.WelcomePoster960Jpg == null)
+                throw new InvalidOperationException("Separate Welcome video did not produce preview + poster assets.");
+
+            var wPosterBmp = MediaProcessorService.DecodeBitmapFromBytes(vidAssets.WelcomePoster960Jpg);
+            if (wPosterBmp.PixelWidth != 960 || wPosterBmp.PixelHeight != 360)
+                throw new InvalidOperationException($"Welcome poster dimensions wrong: {wPosterBmp.PixelWidth}x{wPosterBmp.PixelHeight}");
+
+            if (string.Equals(vidAssets.WelcomePreviewExtension, ".mp4", StringComparison.OrdinalIgnoreCase))
+            {
+                string tmpWPrev = Path.Combine(tmpWork, "check_wprev.mp4");
+                File.WriteAllBytes(tmpWPrev, vidAssets.WelcomePreviewBytes);
+                MediaProcessorService.InspectMp4File(tmpWPrev, out int pw, out int ph, out _, out bool pAvc, out bool pAud, out _);
+                if (pw != 960 || ph != 360 || !pAvc || pAud)
+                    throw new InvalidOperationException($"Welcome preview MP4 invalid: {pw}x{ph} avc={pAvc} aud={pAud}");
+            }
 
             var manifest = new BootThemeManifest
             {

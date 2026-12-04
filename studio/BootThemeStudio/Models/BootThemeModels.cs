@@ -7,7 +7,7 @@ namespace BootThemeStudio.Models;
 
 public static class StudioConstants
 {
-    public const string StudioVersion = "1.0.0";
+    public const string StudioVersion = "1.0.1";
     public const string DefaultStoreUrl = "https://market.ioniqthemes.com/";
     public const long MaxTotalZipBytes = 60L * 1024L * 1024L;
     public const long MaxSingleEntryBytes = 40L * 1024L * 1024L;
@@ -76,6 +76,10 @@ public sealed class BootThemeManifest
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public int? PowerOffDurationMs { get; set; }
 
+    [JsonPropertyName("welcomeDurationMs")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? WelcomeDurationMs { get; set; }
+
     [JsonPropertyName("resolution")]
     public string Resolution { get; set; } = "1920x720";
 
@@ -124,6 +128,9 @@ public sealed class StoreBootThemeListing
     [JsonPropertyName("powerOffDurationMs")]
     public int? PowerOffDurationMs { get; set; }
 
+    [JsonPropertyName("welcomeDurationMs")]
+    public int? WelcomeDurationMs { get; set; }
+
     [JsonPropertyName("onBootPreviewUrl")]
     public string? OnBootPreviewUrl { get; set; }
 
@@ -141,6 +148,18 @@ public sealed class StoreBootThemeListing
 
     [JsonPropertyName("powerOffPosterType")]
     public string? PowerOffPosterType { get; set; }
+
+    [JsonPropertyName("welcomePreviewUrl")]
+    public string? WelcomePreviewUrl { get; set; }
+
+    [JsonPropertyName("welcomePreviewType")]
+    public string? WelcomePreviewType { get; set; }
+
+    [JsonPropertyName("welcomePosterUrl")]
+    public string? WelcomePosterUrl { get; set; }
+
+    [JsonPropertyName("welcomePosterType")]
+    public string? WelcomePosterType { get; set; }
 
     [JsonPropertyName("resolution")]
     public string? Resolution { get; set; }

@@ -85,6 +85,13 @@
                             <Image x:Name="ImgPowerOffPoster" Stretch="Uniform" />
                         </Border>
 
+                        <StackPanel x:Name="PanelWelcomePosterPreview" Visibility="Collapsed" Margin="0,0,0,12">
+                            <TextBlock Text="Welcome Video Poster Preview" Foreground="{StaticResource TextSecondaryBrush}" FontSize="11.5" Margin="0,0,0,4" />
+                            <Border Height="125" Background="Black" BorderBrush="{StaticResource BorderSubtleBrush}" BorderThickness="1" CornerRadius="4">
+                                <Image x:Name="ImgWelcomePoster" Stretch="Uniform" />
+                            </Border>
+                        </StackPanel>
+
                         <WrapPanel>
                             <Button x:Name="BtnDownloadLoad" Content="Download &amp; Open in Studio"
                                     Click="BtnDownloadLoad_Click" Style="{StaticResource PrimaryCyanButton}"

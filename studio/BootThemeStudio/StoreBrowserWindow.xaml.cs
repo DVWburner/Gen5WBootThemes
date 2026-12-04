@@ -73,6 +73,8 @@ public partial class StoreBrowserWindow : Window
     {
         ImgOnBootPreview.Source = null;
         ImgPowerOffPoster.Source = null;
+        ImgWelcomePoster.Source = null;
+        PanelWelcomePosterPreview.Visibility = Visibility.Collapsed;
 
         if (LstItems.SelectedItem is not StoreBootThemeListing item)
         {
@@ -104,6 +106,15 @@ public partial class StoreBrowserWindow : Window
             {
                 byte[] b = await BootThemeStoreClient.DownloadPreviewAsync(posterUrl!);
                 ImgPowerOffPoster.Source = MediaProcessorService.DecodeBitmapFromBytes(b);
+            }
+            string? welcomePosterUrl = !string.IsNullOrWhiteSpace(item.WelcomePosterUrl)
+                ? item.WelcomePosterUrl
+                : (item.WelcomePreviewUrl?.EndsWith(".gif", StringComparison.OrdinalIgnoreCase) == true ? item.WelcomePreviewUrl : null);
+            if (item.HasWelcomeVideo && !string.IsNullOrWhiteSpace(welcomePosterUrl))
+            {
+                byte[] b = await BootThemeStoreClient.DownloadPreviewAsync(welcomePosterUrl!);
+                ImgWelcomePoster.Source = MediaProcessorService.DecodeBitmapFromBytes(b);
+                PanelWelcomePosterPreview.Visibility = Visibility.Visible;
             }
         }
         catch { }

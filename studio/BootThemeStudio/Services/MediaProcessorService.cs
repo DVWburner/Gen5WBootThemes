@@ -38,7 +38,20 @@ public sealed class ProcessedVideoAssets
     public required byte[] Poster960Jpg { get; init; }
     public required int DurationMs { get; init; }
     public required BitmapSource PosterBitmap { get; init; }
+
+    // Optional separate Door-Open Welcome Video preview assets (generated when WelcomeMp4Path != null)
+    public byte[]? WelcomePreviewBytes { get; set; }
+    public string? WelcomePreviewExtension { get; set; } // ".mp4" or ".gif"
+    public byte[]? WelcomePoster960Jpg { get; set; }
+    public int? WelcomeDurationMs { get; set; }
+    public BitmapSource? WelcomePosterBitmap { get; set; }
+
     public required string EngineUsed { get; init; }
+
+    public bool HasWelcomePreview =>
+        !string.IsNullOrWhiteSpace(WelcomeMp4Path)
+        && WelcomePreviewBytes is { Length: > 0 }
+        && WelcomePoster960Jpg is { Length: > 0 };
 }
 
 /// <summary>
@@ -479,18 +492,64 @@ public static class MediaProcessorService
         }
 
         if (!InspectMp4File(outGoodbye, out _, out _, out int durMs, out _, out _, out string mp4Err))
-            throw new InvalidOperationException("Converted MP4 validation failed: " + mp4Err);
-
+            throw new InvalidOperationException("Converted Goodbye MP4 validation failed: " + mp4Err);
         if (durMs <= 0) durMs = 5000;
 
-        // Extract non-black peak poster frame at `posterAtPercent` (clamped inside video duration)
-        progress?.Report("Extracting 960x360 poster frame...");
+        progress?.Report("Generating 960x360 Goodbye poster & compact H.264 preview...");
+        var (posterJpg, posterBmp, previewBytes, previewExt) = BuildPreviewAndPosterFfmpeg(
+            ffmpeg, outGoodbye, durMs, posterAtPercent, workDir, "goodbye", ct);
+
+        byte[]? welcomePrevBytes = null;
+        string? welcomePrevExt = null;
+        byte[]? welcomePosterJpg = null;
+        int? welcomeDurMs = null;
+        BitmapSource? welcomePosterBmp = null;
+
+        if (!string.IsNullOrWhiteSpace(outWelcome) && File.Exists(outWelcome))
+        {
+            if (!InspectMp4File(outWelcome, out _, out _, out int wDurMs, out _, out _, out string wErr))
+                throw new InvalidOperationException("Converted Welcome MP4 validation failed: " + wErr);
+            if (wDurMs <= 0) wDurMs = 5000;
+            welcomeDurMs = wDurMs;
+
+            progress?.Report("Generating 960x360 Welcome poster & compact H.264 preview...");
+            (welcomePosterJpg, welcomePosterBmp, welcomePrevBytes, welcomePrevExt) = BuildPreviewAndPosterFfmpeg(
+                ffmpeg, outWelcome, wDurMs, posterAtPercent, workDir, "welcome", ct);
+        }
+
+        return new ProcessedVideoAssets
+        {
+            GoodbyeMp4Path = outGoodbye,
+            WelcomeMp4Path = outWelcome,
+            PreviewGifOrMp4Bytes = previewBytes,
+            PreviewExtension = previewExt,
+            Poster960Jpg = posterJpg,
+            DurationMs = durMs,
+            PosterBitmap = posterBmp,
+            WelcomePreviewBytes = welcomePrevBytes,
+            WelcomePreviewExtension = welcomePrevExt,
+            WelcomePoster960Jpg = welcomePosterJpg,
+            WelcomeDurationMs = welcomeDurMs,
+            WelcomePosterBitmap = welcomePosterBmp,
+            EngineUsed = "FFmpeg"
+        };
+    }
+
+    private static (byte[] PosterJpg, BitmapSource PosterBmp, byte[] PreviewBytes, string PreviewExt) BuildPreviewAndPosterFfmpeg(
+        string ffmpeg,
+        string mp4Path,
+        int durMs,
+        double posterAtPercent,
+        string workDir,
+        string tag,
+        CancellationToken ct)
+    {
         double posterSec = Math.Clamp((durMs / 1000.0) * Math.Clamp(posterAtPercent, 0.05, 0.95), 0.0, Math.Max(0.0, durMs / 1000.0 - 0.1));
-        string tmpPosterPng = Path.Combine(workDir, "_tmp_poster.png");
+        string tmpPosterPng = Path.Combine(workDir, $"_tmp_{tag}_poster.png");
         RunProcessChecked(ffmpeg, [
             "-y",
             "-ss", posterSec.ToString("0.###", CultureInfo.InvariantCulture),
-            "-i", outGoodbye,
+            "-i", mp4Path,
             "-frames:v", "1",
             "-vf", "scale=960:360:flags=lanczos",
             tmpPosterPng
@@ -498,7 +557,7 @@ public static class MediaProcessorService
 
         if (!File.Exists(tmpPosterPng))
         {
-            RunProcessChecked(ffmpeg, ["-y", "-i", outGoodbye, "-frames:v", "1", "-vf", "scale=960:360:flags=lanczos", tmpPosterPng], ct);
+            RunProcessChecked(ffmpeg, ["-y", "-i", mp4Path, "-frames:v", "1", "-vf", "scale=960:360:flags=lanczos", tmpPosterPng], ct);
         }
 
         BitmapSource posterBmp = LoadBitmapUnlocked(tmpPosterPng);
@@ -507,9 +566,7 @@ public static class MediaProcessorService
         byte[] posterJpg = EncodePreviewJpeg(posterBmp, 88);
         try { File.Delete(tmpPosterPng); } catch { }
 
-        // Build compact 960x360 silent H.264 preview_poweroff.mp4 (~0.3–1.2 MB — ~6–10x smaller over car cellular/hotspot than a 960x360 GIF!)
-        progress?.Report("Generating compact 960x360 H.264 video preview...");
-        string tmpPrevMp4 = Path.Combine(workDir, "_tmp_preview_960x360.mp4");
+        string tmpPrevMp4 = Path.Combine(workDir, $"_tmp_{tag}_preview_960x360.mp4");
         byte[]? previewBytes = null;
         string previewExt = ".mp4";
 
@@ -518,7 +575,7 @@ public static class MediaProcessorService
             RunProcessChecked(ffmpeg, [
                 "-y",
                 "-t", "10",
-                "-i", outGoodbye,
+                "-i", mp4Path,
                 "-an", "-sn", "-dn",
                 "-vf", "scale=960:360:flags=lanczos,fps=24,format=yuv420p",
                 "-c:v", "libx264",
@@ -544,9 +601,9 @@ public static class MediaProcessorService
 
         if (previewBytes == null)
         {
-            string tmpGif = Path.Combine(workDir, "_tmp_preview.gif");
+            string tmpGif = Path.Combine(workDir, $"_tmp_{tag}_preview.gif");
             RunProcessChecked(ffmpeg, [
-                "-y", "-t", "6", "-i", outGoodbye,
+                "-y", "-t", "6", "-i", mp4Path,
                 "-vf", "fps=8,scale=960:360:flags=lanczos,split[s0][s1];[s0]palettegen=max_colors=96[p];[s1][p]paletteuse=dither=bayer:bayer_scale=5",
                 "-loop", "0", tmpGif
             ], ct);
@@ -555,17 +612,52 @@ public static class MediaProcessorService
             try { File.Delete(tmpGif); } catch { }
         }
 
-        return new ProcessedVideoAssets
+        return (posterJpg, posterBmp, previewBytes, previewExt);
+    }
+
+    /// <summary>
+    /// Generates a 960x360 preview (.mp4 or .gif) + 960x360 poster JPEG directly from an already-converted
+    /// 1920x720 MP4 (used e.g. when opening an existing .zip with poweroff/welcome_1920x720.mp4 and uploading).
+    /// </summary>
+    public static Task<(byte[] PosterJpg, BitmapSource PosterBmp, byte[] PreviewBytes, string PreviewExt, int DurationMs)> BuildPreviewAndPosterForMp4Async(
+        string mp4Path,
+        string workDir,
+        double posterAtPercent = 0.5,
+        CancellationToken ct = default)
+    {
+        return Task.Run(() =>
         {
-            GoodbyeMp4Path = outGoodbye,
-            WelcomeMp4Path = outWelcome,
-            PreviewGifOrMp4Bytes = previewBytes,
-            PreviewExtension = previewExt,
-            Poster960Jpg = posterJpg,
-            DurationMs = durMs,
-            PosterBitmap = posterBmp,
-            EngineUsed = "FFmpeg"
-        };
+            Directory.CreateDirectory(workDir);
+            InspectMp4File(mp4Path, out _, out _, out int durMs, out _, out _, out _);
+            if (durMs <= 0) durMs = 5000;
+
+            string? ffmpeg = FindFfmpegExecutable();
+            if (!string.IsNullOrWhiteSpace(ffmpeg))
+            {
+                var (pJpg, pBmp, prevB, prevExt) = BuildPreviewAndPosterFfmpeg(
+                    ffmpeg!, mp4Path, durMs, posterAtPercent, workDir, "existing_" + Guid.NewGuid().ToString("N")[..5], ct);
+                return (pJpg, pBmp, prevB, prevExt, durMs);
+            }
+
+            string tmpPrev = Path.Combine(workDir, $"_mf_existing_prev_{Guid.NewGuid():N}.mp4");
+            try
+            {
+                var (mfDur, frames960) = WindowsMediaFoundationTranscoder.TranscodeToSilentH264CustomSize(
+                    mp4Path, tmpPrev, outW: 960, outH: 360, fps: 24, bitrateBps: 1_200_000,
+                    0, 10.0, ImageCropMode.CoverFill, 0, 0, collectPreviewFrames: true, ct);
+                if (frames960.Count == 0)
+                    throw new InvalidOperationException("No video frames could be decoded for preview.");
+                int idx = Math.Clamp((int)Math.Round((frames960.Count - 1) * Math.Clamp(posterAtPercent, 0.05, 0.95)), 0, frames960.Count - 1);
+                BitmapSource pBmp = frames960[idx];
+                byte[] pJpg = EncodePreviewJpeg(pBmp, 88);
+                byte[] prevBytes = File.ReadAllBytes(tmpPrev);
+                return (pJpg, pBmp, prevBytes, ".mp4", Math.Max(500, mfDur > 0 ? mfDur : durMs));
+            }
+            finally
+            {
+                try { if (File.Exists(tmpPrev)) File.Delete(tmpPrev); } catch { }
+            }
+        }, ct);
     }
 
     /// <summary>
@@ -716,11 +808,44 @@ public static class MediaProcessorService
         var (durMs, sampledFrames960) = WindowsMediaFoundationTranscoder.TranscodeToSilent1920x720H264(
             goodbyeSrc, outGoodbye, trimStartSec, maxDurationSec, cropMode, panX, panY, collectPreviewFrames: true, ct);
 
+        byte[]? welcomePrevBytes = null;
+        string? welcomePrevExt = null;
+        byte[]? welcomePosterJpg = null;
+        int? welcomeDurMs = null;
+        BitmapSource? welcomePosterBmp = null;
+
         if (!string.IsNullOrWhiteSpace(welcomeSrc) && outWelcome != null)
         {
             progress?.Report("Converting Welcome video via Windows Media Foundation H.264...");
-            WindowsMediaFoundationTranscoder.TranscodeToSilent1920x720H264(
-                welcomeSrc!, outWelcome, trimStartSec, maxDurationSec, cropMode, panX, panY, collectPreviewFrames: false, ct);
+            var (wDur, wSampled960) = WindowsMediaFoundationTranscoder.TranscodeToSilent1920x720H264(
+                welcomeSrc!, outWelcome, trimStartSec, maxDurationSec, cropMode, panX, panY, collectPreviewFrames: true, ct);
+            welcomeDurMs = Math.Max(500, wDur);
+            if (wSampled960.Count > 0)
+            {
+                int wIdx = Math.Clamp((int)Math.Round((wSampled960.Count - 1) * Math.Clamp(posterAtPercent, 0.05, 0.95)), 0, wSampled960.Count - 1);
+                welcomePosterBmp = wSampled960[wIdx];
+                welcomePosterJpg = EncodePreviewJpeg(welcomePosterBmp, 88);
+
+                progress?.Report("Encoding compact 960x360 Welcome H.264 preview...");
+                string tmpWelPrev = Path.Combine(Path.GetDirectoryName(outWelcome) ?? Path.GetTempPath(), "_mf_welcome_preview_960x360.mp4");
+                try
+                {
+                    WindowsMediaFoundationTranscoder.TranscodeToSilentH264CustomSize(
+                        welcomeSrc!, tmpWelPrev, outW: 960, outH: 360, fps: 24, bitrateBps: 1_200_000,
+                        trimStartSec, Math.Min(maxDurationSec > 0 ? maxDurationSec : 10.0, 10.0), cropMode, panX, panY, collectPreviewFrames: false, ct);
+                    welcomePrevBytes = File.ReadAllBytes(tmpWelPrev);
+                    welcomePrevExt = ".mp4";
+                }
+                catch
+                {
+                    welcomePrevBytes = BuildLoopingGifWithNetscapeExt(wSampled960, delayCentiseconds: 10);
+                    welcomePrevExt = ".gif";
+                }
+                finally
+                {
+                    try { if (File.Exists(tmpWelPrev)) File.Delete(tmpWelPrev); } catch { }
+                }
+            }
         }
 
         if (sampledFrames960.Count == 0)
@@ -730,7 +855,7 @@ public static class MediaProcessorService
         BitmapSource posterBmp = sampledFrames960[posterIdx];
         byte[] posterJpg = EncodePreviewJpeg(posterBmp, 88);
 
-        progress?.Report("Encoding compact 960x360 H.264 preview...");
+        progress?.Report("Encoding compact 960x360 Goodbye H.264 preview...");
         string tmpPrevMp4 = Path.Combine(Path.GetDirectoryName(outGoodbye) ?? Path.GetTempPath(), "_mf_preview_960x360.mp4");
         byte[] prevBytes;
         string prevExt = ".mp4";
@@ -760,6 +885,11 @@ public static class MediaProcessorService
             Poster960Jpg = posterJpg,
             DurationMs = Math.Max(500, durMs),
             PosterBitmap = posterBmp,
+            WelcomePreviewBytes = welcomePrevBytes,
+            WelcomePreviewExtension = welcomePrevExt,
+            WelcomePoster960Jpg = welcomePosterJpg,
+            WelcomeDurationMs = welcomeDurMs,
+            WelcomePosterBitmap = welcomePosterBmp,
             EngineUsed = "Windows Media Foundation"
         };
     }

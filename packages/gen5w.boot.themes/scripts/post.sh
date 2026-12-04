@@ -10,23 +10,103 @@ LOG="$BASE/install.log"
 echo "=== gen5w.boot.themes postinstall $(date 2>/dev/null) ===" > "$LOG"
 chmod 666 "$LOG" 2>/dev/null
 
+SPLASH_DEV=""
+SPLASH_MIRROR_DEV=""
+
+resolve_splash_devs() {
+    SPLASH_DEV=""
+    SPLASH_MIRROR_DEV=""
+
+    for cand in /dev/block/platform/bdm/by-name/splash /dev/block/platform/*/by-name/splash /dev/block/by-name/splash; do
+        if [ -b "$cand" ]; then
+            SPLASH_DEV="$cand"
+            break
+        fi
+    done
+
+    for cand in /dev/block/platform/bdm/by-name/splash_mirror /dev/block/platform/*/by-name/splash_mirror /dev/block/by-name/splash_mirror; do
+        if [ -b "$cand" ]; then
+            SPLASH_MIRROR_DEV="$cand"
+            break
+        fi
+    done
+
+    # Only fall back to legacy hardcoded partition numbers on explicitly identified tcc803x boards
+    if [ -z "$SPLASH_DEV" ] || [ -z "$SPLASH_MIRROR_DEV" ]; then
+        plat="$(getprop ro.board.platform 2>/dev/null)"
+        if [ "$plat" = "tcc803x" ]; then
+            if [ -z "$SPLASH_DEV" ] && [ -b "/dev/block/mmcblk0p7" ]; then
+                SPLASH_DEV="/dev/block/mmcblk0p7"
+            fi
+            if [ -z "$SPLASH_MIRROR_DEV" ] && [ -b "/dev/block/mmcblk0p20" ]; then
+                SPLASH_MIRROR_DEV="/dev/block/mmcblk0p20"
+            fi
+        fi
+    fi
+}
+
+has_splash_magic() {
+    [ -r "$1" ] || return 1
+    tmp_hdr="$BASE/.magic_chk.$$"
+    rm -f "$tmp_hdr" 2>/dev/null
+    dd if="$1" of="$tmp_hdr" bs=512 count=1 2>/dev/null
+    if [ ! -s "$tmp_hdr" ]; then
+        rm -f "$tmp_hdr" 2>/dev/null
+        return 1
+    fi
+    hdr="$(dd if="$tmp_hdr" bs=6 count=1 2>/dev/null)"
+    rm -f "$tmp_hdr" 2>/dev/null
+    [ "$hdr" = "splash" ]
+    return $?
+}
+
+is_valid_splash_file() {
+    [ -f "$1" ] || return 1
+    tmp_sz="$BASE/.sp_sz.$$"
+    rm -f "$tmp_sz" 2>/dev/null
+    ls -l "$1" 2>/dev/null | while read perms owner group size rest; do
+        echo "$size" > "$tmp_sz"
+    done
+    sz=""
+    if [ -f "$tmp_sz" ]; then
+        read -r sz < "$tmp_sz"
+        rm -f "$tmp_sz"
+    fi
+    if [ "$sz" != "16777216" ]; then
+        return 1
+    fi
+    has_splash_magic "$1"
+    return $?
+}
+
+resolve_splash_devs
+echo "Platform: $(getprop ro.board.platform 2>/dev/null) | splash=$SPLASH_DEV | splash_mirror=$SPLASH_MIRROR_DEV" >> "$LOG"
+
 # 1. Preserve pristine factory stock splash backup!
-#    Check in order: existing $BASE/splash_stock.img -> legacy /data/nemesis/boot_customizer -> USB backup -> live mmcblk0p7
+#    Auto-heals if an older v1.0.0 install on tcc897x captured a non-splash partition (e.g. 4 MiB kpanic).
 STOCK_DEST="$BASE/splash_stock.img"
-if [ ! -s "$STOCK_DEST" ]; then
-    if [ -s "/data/nemesis/boot_customizer/splash_stock_backup.img" ]; then
+if [ -e "$STOCK_DEST" ] && ! is_valid_splash_file "$STOCK_DEST"; then
+    echo "[WARN] Existing $STOCK_DEST is invalid (wrong size or missing splash magic) — removing for clean capture" >> "$LOG"
+    rm -f "$STOCK_DEST" 2>/dev/null
+fi
+
+if ! is_valid_splash_file "$STOCK_DEST"; then
+    if is_valid_splash_file "/oem_data/boot_themes_splash_stock.img"; then
+        cp "/oem_data/boot_themes_splash_stock.img" "$STOCK_DEST" 2>>"$LOG"
+        echo "[OK] Restored stock splash backup from /oem_data" >> "$LOG"
+    elif is_valid_splash_file "/data/nemesis/boot_customizer/splash_stock_backup.img"; then
         cp "/data/nemesis/boot_customizer/splash_stock_backup.img" "$STOCK_DEST" 2>>"$LOG"
         echo "[OK] Migrated stock splash backup from boot_customizer" >> "$LOG"
     fi
 fi
 
-if [ ! -s "$STOCK_DEST" ]; then
+if ! is_valid_splash_file "$STOCK_DEST"; then
     for d in /mnt/media_rw/usb0 /mnt/media_rw/usb1 /storage/usb0 /storage/usb1 /mnt/usb_storage /storage/usbdisk; do
-        if [ -s "$d/gen5w-boot-splash/splash_stock_backup.img" ]; then
+        if is_valid_splash_file "$d/gen5w-boot-splash/splash_stock_backup.img"; then
             cp "$d/gen5w-boot-splash/splash_stock_backup.img" "$STOCK_DEST" 2>>"$LOG"
             echo "[OK] Copied stock splash backup from $d/gen5w-boot-splash" >> "$LOG"
             break
-        elif [ -s "$d/BootThemes/splash_stock_backup.img" ]; then
+        elif is_valid_splash_file "$d/BootThemes/splash_stock_backup.img"; then
             cp "$d/BootThemes/splash_stock_backup.img" "$STOCK_DEST" 2>>"$LOG"
             echo "[OK] Copied stock splash backup from $d/BootThemes" >> "$LOG"
             break
@@ -34,9 +114,20 @@ if [ ! -s "$STOCK_DEST" ]; then
     done
 fi
 
-if [ ! -s "$STOCK_DEST" ] && [ -b "/dev/block/mmcblk0p7" ]; then
-    dd if=/dev/block/mmcblk0p7 of="$STOCK_DEST" bs=65536 >> "$LOG" 2>&1
-    echo "[OK] Captured live mmcblk0p7 -> $STOCK_DEST" >> "$LOG"
+if ! is_valid_splash_file "$STOCK_DEST"; then
+    if [ -n "$SPLASH_DEV" ] && [ -b "$SPLASH_DEV" ] && has_splash_magic "$SPLASH_DEV"; then
+        STOCK_TMP="$STOCK_DEST.tmp.$$"
+        dd if="$SPLASH_DEV" of="$STOCK_TMP" bs=65536 >> "$LOG" 2>&1
+        if is_valid_splash_file "$STOCK_TMP"; then
+            mv "$STOCK_TMP" "$STOCK_DEST" 2>>"$LOG"
+            echo "[OK] Captured live $SPLASH_DEV -> $STOCK_DEST" >> "$LOG"
+        else
+            rm -f "$STOCK_TMP" 2>/dev/null
+            echo "[ERROR] Captured image from $SPLASH_DEV failed 16 MiB + splash magic verification" >> "$LOG"
+        fi
+    else
+        echo "[ERROR] Valid splash block device not found (SPLASH_DEV='$SPLASH_DEV')" >> "$LOG"
+    fi
 fi
 chmod 644 "$STOCK_DEST" 2>/dev/null
 

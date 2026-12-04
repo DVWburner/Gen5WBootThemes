@@ -106,6 +106,7 @@ public static partial class BootThemePackager
                                    && videoAssets?.WelcomeMp4Path != null
                                    && File.Exists(videoAssets.WelcomeMp4Path);
         manifest.PowerOffDurationMs = manifest.HasPowerOff ? videoAssets?.DurationMs : null;
+        manifest.WelcomeDurationMs = manifest.HasWelcomeVideo ? videoAssets?.WelcomeDurationMs : null;
         manifest.FormatVersion = 1;
         manifest.Resolution = "1920x720";
 

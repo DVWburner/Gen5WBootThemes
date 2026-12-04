@@ -14,7 +14,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 PKG_ID = "gen5w.boot.themes"
-PKG_VER = "1.0.0"
+PKG_VER = "1.0.1"
 PKG_DIR = ROOT / "packages" / PKG_ID
 APP_SRC = PKG_DIR / "app_src"
 BUILD_APK_DIR = ROOT / "build" / "bootthemes_apk"
