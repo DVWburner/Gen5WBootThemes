@@ -15,8 +15,10 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.text.TextUtils;
+import android.util.DisplayMetrics;
 import android.util.LruCache;
 import android.util.TypedValue;
+import android.view.Display;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.View;
@@ -47,9 +49,12 @@ import java.util.concurrent.Executors;
 
 /**
  * In-car Gen5W Boot Themes Manager & Online Store (`com.gen5w.bootthemes`).
- * Designed specifically for the 1920x720 landscape head unit running Android 4.4.2 KitKat.
+ * Supports both Wide (1920x720) and Standard (1280x720) Gen5W head units running Android 4.4.2 KitKat.
  */
 public class MainActivity extends Activity {
+    private static final int PREVIEW_BOOT = 0;
+    private static final int PREVIEW_GOODBYE = 1;
+    private static final int PREVIEW_WELCOME = 2;
     private static final String NEMESIS_BIN = "/system/xbin/nemesis";
     private static final String HELPER_SVC = "gen5w.boot.themes/bootthemes-helper";
     private static final String[] HELPER_CANDIDATES = new String[] {
@@ -77,11 +82,14 @@ public class MainActivity extends Activity {
 
     private boolean showingStoreTab = false;
     private volatile boolean isBusy = false;
+    private String nativeResolution = "1920x720";
+    private boolean isStandard1280 = false;
 
     // Store filter state
     private String storeSort = "newest";
     private String storeCategory = "All";
     private String storePart = "all";
+    private String storeResolution = "1920x720";
     private String storeQuery = "";
     private List<String> storeCategories = new ArrayList<String>();
     private List<BootThemeItem> lastStoreItems = new ArrayList<BootThemeItem>();
@@ -91,9 +99,11 @@ public class MainActivity extends Activity {
     private Button tabInstalledBtn;
     private Button tabStoreBtn;
     private TextView activeSummaryText;
+    private Button splashToggleBtn;
     private TextView statusBannerText;
     private LinearLayout storeFilterBar;
     private Button categoryDropdownBtn;
+    private Button resToggleBtn;
     private Button sortToggleBtn;
     private Button partToggleBtn;
     private EditText searchBox;
@@ -104,9 +114,29 @@ public class MainActivity extends Activity {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         requestWindowFeature(Window.FEATURE_NO_TITLE);
+        detectNativeResolution();
         clearPreviewTempCache();
         buildUi();
         bootstrapInitialImportAndRefresh();
+    }
+
+    private void detectNativeResolution() {
+        int maxDim = 1920;
+        try {
+            Display d = getWindowManager().getDefaultDisplay();
+            DisplayMetrics dm = new DisplayMetrics();
+            d.getRealMetrics(dm);
+            maxDim = Math.max(dm.widthPixels, dm.heightPixels);
+        } catch (Throwable t) {
+            try {
+                DisplayMetrics dm = getResources().getDisplayMetrics();
+                maxDim = Math.max(dm.widthPixels, dm.heightPixels);
+            } catch (Throwable ignored) {
+            }
+        }
+        isStandard1280 = (maxDim > 0 && maxDim <= 1366);
+        nativeResolution = isStandard1280 ? "1280x720" : "1920x720";
+        storeResolution = nativeResolution;
     }
 
     @Override
@@ -158,14 +188,15 @@ public class MainActivity extends Activity {
         b.setText(label);
         b.setAllCaps(false);
         b.setTextColor(textColor);
-        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, isStandard1280 ? 12.0f : 13.5f);
         b.setTypeface(Typeface.DEFAULT_BOLD);
         b.setMinHeight(0);
         b.setMinimumHeight(0);
         b.setMinWidth(0);
         b.setMinimumWidth(0);
         b.setBackground(roundedBox(bgColor, COL_BORDER, 7));
-        b.setPadding(dp(12), dp(6), dp(12), dp(6));
+        b.setPadding(dp(isStandard1280 ? 8 : 12), dp(isStandard1280 ? 5 : 6),
+                dp(isStandard1280 ? 8 : 12), dp(isStandard1280 ? 5 : 6));
         return b;
     }
 
@@ -226,6 +257,12 @@ public class MainActivity extends Activity {
 
         header.addView(centerInfo, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.0f));
 
+        splashToggleBtn = makeButton("Boot Image: On", COL_CARD, COL_TEXT);
+        LinearLayout.LayoutParams spLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        spLp.rightMargin = dp(6);
+        header.addView(splashToggleBtn, spLp);
+
         Button importUsbBtn = makeButton("Import USB", COL_CARD, COL_TEXT);
         LinearLayout.LayoutParams usbLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -238,7 +275,7 @@ public class MainActivity extends Activity {
         root.addView(header, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        // 2. Slim Single-Row Store Filter Bar (Category | Sort | Parts | Search | Refresh — eliminates 2nd chip row!)
+        // 2. Slim Single-Row Store Filter Bar (Category | Resolution | Sort | Parts | Search | Refresh)
         storeFilterBar = new LinearLayout(this);
         storeFilterBar.setOrientation(LinearLayout.HORIZONTAL);
         storeFilterBar.setGravity(Gravity.CENTER_VERTICAL);
@@ -248,6 +285,12 @@ public class MainActivity extends Activity {
 
         categoryDropdownBtn = makeButton("Category: All ▾", COL_CARD, COL_ACCENT);
         storeFilterBar.addView(categoryDropdownBtn);
+
+        resToggleBtn = makeButton("Res: " + formatResolutionLabel(storeResolution), COL_CARD, COL_ACCENT);
+        LinearLayout.LayoutParams rLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        rLp.leftMargin = dp(6);
+        storeFilterBar.addView(resToggleBtn, rLp);
 
         sortToggleBtn = makeButton("Sort: Newest", COL_CARD, COL_TEXT);
         LinearLayout.LayoutParams stLp = new LinearLayout.LayoutParams(
@@ -265,17 +308,17 @@ public class MainActivity extends Activity {
         searchBox.setHint("Search name, author, tag...");
         searchBox.setHintTextColor(0xFF64748B);
         searchBox.setTextColor(COL_TEXT);
-        searchBox.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+        searchBox.setTextSize(TypedValue.COMPLEX_UNIT_SP, isStandard1280 ? 12.5f : 13.5f);
         searchBox.setSingleLine(true);
         searchBox.setImeOptions(EditorInfo.IME_ACTION_SEARCH);
         searchBox.setBackground(roundedBox(0xFF0B1120, COL_BORDER, 7));
-        searchBox.setPadding(dp(12), dp(5), dp(12), dp(5));
+        searchBox.setPadding(dp(10), dp(5), dp(10), dp(5));
         LinearLayout.LayoutParams sLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.0f);
-        sLp.leftMargin = dp(8);
-        sLp.rightMargin = dp(8);
+        sLp.leftMargin = dp(6);
+        sLp.rightMargin = dp(6);
         storeFilterBar.addView(searchBox, sLp);
 
-        Button searchBtn = makeButton("Search / Refresh", COL_ACCENT, 0xFF08101E);
+        Button searchBtn = makeButton(isStandard1280 ? "Search" : "Search / Refresh", COL_ACCENT, 0xFF08101E);
         storeFilterBar.addView(searchBtn);
 
         root.addView(storeFilterBar, new LinearLayout.LayoutParams(
@@ -306,6 +349,13 @@ public class MainActivity extends Activity {
                 switchTab(true);
             }
         });
+        splashToggleBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                confirmToggleSplashWrites();
+            }
+        });
+        updateSplashToggleLabel();
         importUsbBtn.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -322,6 +372,20 @@ public class MainActivity extends Activity {
             @Override
             public void onClick(View v) {
                 showCategoryPickerDialog();
+            }
+        });
+        resToggleBtn.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (nativeResolution.equals(storeResolution)) {
+                    storeResolution = isStandard1280 ? "1920x720" : "1280x720";
+                } else if (!"all".equals(storeResolution)) {
+                    storeResolution = "all";
+                } else {
+                    storeResolution = nativeResolution;
+                }
+                resToggleBtn.setText("Res: " + formatResolutionLabel(storeResolution));
+                refreshStoreCatalogAsync();
             }
         });
         sortToggleBtn.setOnClickListener(new View.OnClickListener() {
@@ -398,12 +462,79 @@ public class MainActivity extends Activity {
         });
     }
 
+    private static String formatResolutionLabel(String res) {
+        if ("all".equalsIgnoreCase(res)) return "All";
+        if ("1280x720".equalsIgnoreCase(res)) return "1280x720";
+        return "1920x720";
+    }
+
     private void updateActiveHeaderSummary() {
         String bootId = repo.getActiveBootThemeId();
         String goodbyeId = repo.getActiveGoodbyeThemeId();
         String bootName = bootId.isEmpty() ? "Stock" : resolveThemeName(bootId);
         String goodbyeName = goodbyeId.isEmpty() ? "Stock" : resolveThemeName(goodbyeId);
+        if (!splashWritesEnabled()) bootName += " (writes off)";
         activeSummaryText.setText("Boot: " + bootName + "  |  Goodbye: " + goodbyeName);
+        updateSplashToggleLabel();
+    }
+
+    /** Boot Image (splash partition) writes are on unless the root helper's flag directory exists. */
+    private boolean splashWritesEnabled() {
+        return !new File(repo.getBaseDir(), "splash_writes_disabled").exists();
+    }
+
+    private void updateSplashToggleLabel() {
+        if (splashToggleBtn == null) return;
+        splashToggleBtn.setText(splashWritesEnabled() ? "Boot Image: On" : "Boot Image: Off");
+    }
+
+    private void confirmToggleSplashWrites() {
+        final boolean enabling = !splashWritesEnabled();
+        String msg = enabling
+                ? "Allow Boot Themes to flash custom Boot Images to the splash partitions again?"
+                : "Turn off Boot Image writes?\n\nBoot Themes will never write the splash partitions: "
+                        + "only Goodbye/Welcome videos can be applied, and Restore Stock, Delete, the USB "
+                        + "kill-switch and uninstall leave the Boot Image alone.\n\n"
+                        + "Only possible while the stock Boot Image is active.";
+        new AlertDialog.Builder(this, AlertDialog.THEME_HOLO_DARK)
+                .setTitle(enabling ? "Turn on Boot Image writes" : "Turn off Boot Image writes")
+                .setMessage(msg)
+                .setPositiveButton(enabling ? "Turn On" : "Turn Off", new DialogInterface.OnClickListener() {
+                    @Override
+                    public void onClick(DialogInterface dialog, int which) {
+                        setSplashWritesAsync(enabling);
+                    }
+                })
+                .setNegativeButton("Cancel", null)
+                .show();
+    }
+
+    private void setSplashWritesAsync(final boolean enable) {
+        if (isBusy) return;
+        isBusy = true;
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    CmdResult r = execHelper(enable ? "ENABLE_SPLASH_WRITES" : "DISABLE_SPLASH_WRITES");
+                    if (r.rc != 0 || !r.out.contains("OK")) throw new Exception(r.out);
+                    ui.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            refreshInstalledListAndRender();
+                            if (showingStoreTab) renderStoreGrid();
+                            setStatus(enable
+                                    ? "Boot Image writes turned on."
+                                    : "Boot Image writes turned off (video-only mode).", COL_GREEN);
+                        }
+                    });
+                } catch (final Exception ex) {
+                    setStatus("Could not change Boot Image setting: " + ex.getMessage(), COL_RED);
+                } finally {
+                    isBusy = false;
+                }
+            }
+        }).start();
     }
 
     private String resolveThemeName(String id) {
@@ -517,12 +648,13 @@ public class MainActivity extends Activity {
         final String sortSnap = storeSort;
         final String catSnap = storeCategory;
         final String partSnap = storePart;
+        final String resSnap = storeResolution;
         final String qSnap = storeQuery;
 
         new Thread(new Runnable() {
             @Override
             public void run() {
-                final BootThemeItem.CatalogResult res = storeClient.fetchCatalog(sortSnap, catSnap, partSnap, qSnap);
+                final BootThemeItem.CatalogResult res = storeClient.fetchCatalog(sortSnap, catSnap, partSnap, resSnap, qSnap);
                 ui.post(new Runnable() {
                     @Override
                     public void run() {
@@ -666,27 +798,28 @@ public class MainActivity extends Activity {
         card.setBackground(roundedBox(COL_CARD, borderCol, 9));
         card.setPadding(dp(10), dp(9), dp(10), dp(9));
 
-        // Dual side-by-side 8:3 widescreen preview strip (Boot Image | Goodbye Video)
+        // Dual side-by-side preview strip (Boot Image | Goodbye Video)
         LinearLayout previewRow = new LinearLayout(this);
         previewRow.setOrientation(LinearLayout.HORIZONTAL);
+        int previewHeightDp = isStandard1280 ? 116 : 148;
 
         if (item.hasOnBoot) {
             FrameLayout p1 = createPreviewBox("BOOT IMAGE", item, true, isStore);
-            LinearLayout.LayoutParams lp1 = new LinearLayout.LayoutParams(0, dp(148), 1.0f);
+            LinearLayout.LayoutParams lp1 = new LinearLayout.LayoutParams(0, dp(previewHeightDp), 1.0f);
             if (item.hasPowerOff) lp1.rightMargin = dp(5);
             previewRow.addView(p1, lp1);
         }
         if (item.hasPowerOff) {
             String badge = "GOODBYE VIDEO" + (item.getDurationLabel().isEmpty() ? "" : (" (" + item.getDurationLabel() + ")"));
             FrameLayout p2 = createPreviewBox(badge, item, false, isStore);
-            LinearLayout.LayoutParams lp2 = new LinearLayout.LayoutParams(0, dp(148), 1.0f);
+            LinearLayout.LayoutParams lp2 = new LinearLayout.LayoutParams(0, dp(previewHeightDp), 1.0f);
             if (item.hasOnBoot) lp2.leftMargin = dp(5);
             previewRow.addView(p2, lp2);
         }
         card.addView(previewRow, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        // Title + Active / Installed Badges
+        // Title + Resolution + Active / Installed Badges
         LinearLayout titleRow = new LinearLayout(this);
         titleRow.setOrientation(LinearLayout.HORIZONTAL);
         titleRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -695,23 +828,40 @@ public class MainActivity extends Activity {
         TextView nameTv = new TextView(this);
         nameTv.setText(item.name);
         nameTv.setTextColor(COL_TEXT);
-        nameTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16.5f);
+        nameTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, isStandard1280 ? 15.0f : 16.5f);
         nameTv.setTypeface(Typeface.DEFAULT_BOLD);
         nameTv.setSingleLine(true);
         nameTv.setEllipsize(TextUtils.TruncateAt.END);
         titleRow.addView(nameTv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.0f));
 
+        String itemRes = (item.resolution == null || item.resolution.isEmpty()) ? "1920x720" : item.resolution;
+        boolean resMatches = nativeResolution.equalsIgnoreCase(itemRes);
+        TextView resBadge = makeBadge(itemRes,
+                resMatches ? 0xFF1E293B : 0xFF451A03,
+                resMatches ? COL_MUTED : COL_AMBER);
+        LinearLayout.LayoutParams rbLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        rbLp.leftMargin = dp(6);
+        titleRow.addView(resBadge, rbLp);
+
         if (isBootActive || isGoodbyeActive) {
             String actTxt = (isBootActive && isGoodbyeActive) ? "ACTIVE (BOTH)"
                     : (isBootActive ? "ACTIVE BOOT" : "ACTIVE GOODBYE");
             TextView actBadge = makeBadge(actTxt, 0xFF064E3B, COL_GREEN);
-            titleRow.addView(actBadge);
+            LinearLayout.LayoutParams abgLp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            abgLp.leftMargin = dp(5);
+            titleRow.addView(actBadge, abgLp);
         } else if (isStore && installedMap.containsKey(item.id)) {
             BootThemeItem loc = installedMap.get(item.id);
             boolean hasUpdate = (item.revision > loc.revision) || !item.version.equals(loc.version);
-            titleRow.addView(makeBadge(hasUpdate ? "UPDATE AVAILABLE" : "INSTALLED",
+            TextView stBadge = makeBadge(hasUpdate ? "UPDATE" : "INSTALLED",
                     hasUpdate ? 0xFF451A03 : 0xFF1E3A5F,
-                    hasUpdate ? COL_AMBER : COL_ACCENT));
+                    hasUpdate ? COL_AMBER : COL_ACCENT);
+            LinearLayout.LayoutParams stLp2 = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            stLp2.leftMargin = dp(5);
+            titleRow.addView(stBadge, stLp2);
         }
 
         card.addView(titleRow);
@@ -787,66 +937,76 @@ public class MainActivity extends Activity {
             });
             btnRow.addView(dlApplyBtn, daLp);
         } else {
-            if (item.hasOnBoot && item.hasPowerOff) {
+            final boolean canApplyBoot = item.hasOnBoot && splashWritesEnabled();
+            int btnGap = dp(isStandard1280 ? 5 : 8);
+            if (canApplyBoot && item.hasPowerOff) {
                 Button applyBoth = makeButton("Apply Both", COL_GREEN, 0xFF04130D);
                 LinearLayout.LayoutParams abLp = new LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-                abLp.leftMargin = dp(8);
+                abLp.leftMargin = btnGap;
                 applyBoth.setOnClickListener(new View.OnClickListener() {
                     @Override
                     public void onClick(View v) {
-                        applyThemeAsync(item, true, true);
+                        confirmAndApplyTheme(item, true, true);
                     }
                 });
                 btnRow.addView(applyBoth, abLp);
 
-                Button applyBoot = makeButton("Boot Only", COL_ACCENT, 0xFF08101E);
+                Button applyBoot = makeButton(isStandard1280 ? "Boot" : "Boot Only", COL_ACCENT, 0xFF08101E);
                 LinearLayout.LayoutParams boLp = new LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-                boLp.leftMargin = dp(8);
+                boLp.leftMargin = btnGap;
                 applyBoot.setOnClickListener(new View.OnClickListener() {
                     @Override
                     public void onClick(View v) {
-                        applyThemeAsync(item, true, false);
+                        confirmAndApplyTheme(item, true, false);
                     }
                 });
                 btnRow.addView(applyBoot, boLp);
 
-                Button applyGood = makeButton("Goodbye Only", COL_ACCENT, 0xFF08101E);
+                Button applyGood = makeButton(isStandard1280 ? "Video" : "Goodbye Only", COL_ACCENT, 0xFF08101E);
                 LinearLayout.LayoutParams goLp = new LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-                goLp.leftMargin = dp(8);
+                goLp.leftMargin = btnGap;
                 applyGood.setOnClickListener(new View.OnClickListener() {
                     @Override
                     public void onClick(View v) {
-                        applyThemeAsync(item, false, true);
+                        confirmAndApplyTheme(item, false, true);
                     }
                 });
                 btnRow.addView(applyGood, goLp);
-            } else if (item.hasOnBoot) {
+            } else if (canApplyBoot) {
                 Button applyBoot = makeButton("Apply Boot Image", COL_GREEN, 0xFF04130D);
                 LinearLayout.LayoutParams boLp = new LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-                boLp.leftMargin = dp(8);
+                boLp.leftMargin = btnGap;
                 applyBoot.setOnClickListener(new View.OnClickListener() {
                     @Override
                     public void onClick(View v) {
-                        applyThemeAsync(item, true, false);
+                        confirmAndApplyTheme(item, true, false);
                     }
                 });
                 btnRow.addView(applyBoot, boLp);
             } else if (item.hasPowerOff) {
-                Button applyGood = makeButton("Apply Goodbye Video", COL_GREEN, 0xFF04130D);
+                Button applyGood = makeButton(isStandard1280 ? "Apply Video" : "Apply Goodbye Video", COL_GREEN, 0xFF04130D);
                 LinearLayout.LayoutParams goLp = new LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-                goLp.leftMargin = dp(8);
+                goLp.leftMargin = btnGap;
                 applyGood.setOnClickListener(new View.OnClickListener() {
                     @Override
                     public void onClick(View v) {
-                        applyThemeAsync(item, false, true);
+                        confirmAndApplyTheme(item, false, true);
                     }
                 });
                 btnRow.addView(applyGood, goLp);
+            } else if (item.hasOnBoot) {
+                // Boot-Image-only theme while Boot Image writes are off: nothing can be applied.
+                Button offBtn = makeButton("Boot Image writes off", COL_CARD, COL_MUTED);
+                offBtn.setEnabled(false);
+                LinearLayout.LayoutParams offLp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                offLp.leftMargin = btnGap;
+                btnRow.addView(offBtn, offLp);
             }
 
             View spacer = new View(this);
@@ -1009,30 +1169,51 @@ public class MainActivity extends Activity {
         final FrameLayout stage = new FrameLayout(this);
         stage.setBackground(roundedBox(Color.BLACK, COL_BORDER, 10));
 
-        if (item.hasOnBoot && item.hasPowerOff) {
-            Button showBootBtn = makeButton("Show Boot Image", COL_ACCENT, 0xFF08101E);
-            Button showGoodbyeBtn = makeButton("Play Goodbye Video", COL_GREEN, 0xFF04130D);
-            LinearLayout.LayoutParams b1 = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            b1.rightMargin = dp(8);
-            top.addView(showBootBtn, b1);
-            LinearLayout.LayoutParams b2 = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            b2.rightMargin = dp(12);
-            top.addView(showGoodbyeBtn, b2);
+        boolean canPreviewWelcome = item.hasWelcomeVideo
+                && ((!isStore && item.resolveBestWelcomeMp4(isStandard1280) != null)
+                        || (isStore && !item.welcomePreviewUrl.isEmpty()));
+        int modeCount = (item.hasOnBoot ? 1 : 0) + (item.hasPowerOff ? 1 : 0) + (canPreviewWelcome ? 1 : 0);
 
-            showBootBtn.setOnClickListener(new View.OnClickListener() {
-                @Override
-                public void onClick(View v) {
-                    populatePreviewStage(stage, item, true, isStore);
-                }
-            });
-            showGoodbyeBtn.setOnClickListener(new View.OnClickListener() {
-                @Override
-                public void onClick(View v) {
-                    populatePreviewStage(stage, item, false, isStore);
-                }
-            });
+        if (modeCount > 1) {
+            if (item.hasOnBoot) {
+                Button showBootBtn = makeButton("Boot Image", COL_ACCENT, 0xFF08101E);
+                LinearLayout.LayoutParams b1 = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                b1.rightMargin = dp(8);
+                top.addView(showBootBtn, b1);
+                showBootBtn.setOnClickListener(new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        populatePreviewStage(stage, item, PREVIEW_BOOT, isStore);
+                    }
+                });
+            }
+            if (item.hasPowerOff) {
+                Button showGoodbyeBtn = makeButton("Goodbye Video", COL_GREEN, 0xFF04130D);
+                LinearLayout.LayoutParams b2 = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                b2.rightMargin = dp(8);
+                top.addView(showGoodbyeBtn, b2);
+                showGoodbyeBtn.setOnClickListener(new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        populatePreviewStage(stage, item, PREVIEW_GOODBYE, isStore);
+                    }
+                });
+            }
+            if (canPreviewWelcome) {
+                Button showWelcomeBtn = makeButton("Welcome Video", COL_AMBER, 0xFF08101E);
+                LinearLayout.LayoutParams b3 = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                b3.rightMargin = dp(10);
+                top.addView(showWelcomeBtn, b3);
+                showWelcomeBtn.setOnClickListener(new View.OnClickListener() {
+                    @Override
+                    public void onClick(View v) {
+                        populatePreviewStage(stage, item, PREVIEW_WELCOME, isStore);
+                    }
+                });
+            }
         }
 
         Button closeBtn = makeButton("Close", COL_CARD, COL_TEXT);
@@ -1064,13 +1245,16 @@ public class MainActivity extends Activity {
         dlg.show();
 
         // Default to playing Goodbye Video if present, else Boot Image
-        populatePreviewStage(stage, item, !item.hasPowerOff, isStore);
+        populatePreviewStage(stage, item, item.hasPowerOff ? PREVIEW_GOODBYE : PREVIEW_BOOT, isStore);
     }
 
-    private void populatePreviewStage(final FrameLayout stage, final BootThemeItem item, final boolean showBoot, final boolean isStore) {
+    private void populatePreviewStage(final FrameLayout stage, final BootThemeItem item, final int mode, final boolean isStore) {
         stage.removeAllViews();
         final TextView loadingTv = new TextView(this);
-        loadingTv.setText(showBoot ? "Loading Boot Image preview..." : "Loading Goodbye Video preview...");
+        String loadingLabel = (mode == PREVIEW_BOOT)
+                ? "Loading Boot Image preview..."
+                : (mode == PREVIEW_WELCOME ? "Loading Welcome Video preview..." : "Loading Goodbye Video preview...");
+        loadingTv.setText(loadingLabel);
         loadingTv.setTextColor(COL_MUTED);
         loadingTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
         loadingTv.setGravity(Gravity.CENTER);
@@ -1081,16 +1265,19 @@ public class MainActivity extends Activity {
             @Override
             public void run() {
                 try {
-                    if (showBoot) {
+                    if (mode == PREVIEW_BOOT) {
                         byte[] raw = null;
                         if (isStore) {
                             raw = storeClient.downloadPreviewBytes(item.onBootPreviewUrl, 5 * 1024 * 1024);
                         } else {
-                            File f = item.localSplash1920 != null ? item.localSplash1920 : item.localOnBootPreview;
+                            File preferred = isStandard1280
+                                    ? (item.localSplash1280 != null ? item.localSplash1280 : item.localSplash1920)
+                                    : (item.localSplash1920 != null ? item.localSplash1920 : item.localSplash1280);
+                            File f = preferred != null ? preferred : item.localOnBootPreview;
                             if (f != null && f.isFile()) raw = JpuSplashBuilder.readFileBytes(f);
                         }
                         if (raw == null) throw new Exception("No Boot Image preview available.");
-                        final Bitmap bmp = decodeSampledBitmap(raw, 1920, 720);
+                        final Bitmap bmp = decodeSampledBitmap(raw, isStandard1280 ? 1280 : 1920, 720);
                         ui.post(new Runnable() {
                             @Override
                             public void run() {
@@ -1103,23 +1290,31 @@ public class MainActivity extends Activity {
                             }
                         });
                     } else {
-                        if (!isStore && item.localGoodbyeMp4 != null && item.localGoodbyeMp4.isFile()) {
-                            final File mp4 = item.localGoodbyeMp4;
-                            ui.post(new Runnable() {
-                                @Override
-                                public void run() {
-                                    playMp4InStage(stage, mp4);
-                                }
-                            });
-                            return;
+                        boolean isWelcome = (mode == PREVIEW_WELCOME);
+                        if (!isStore) {
+                            final File mp4 = isWelcome
+                                    ? item.resolveBestWelcomeMp4(isStandard1280)
+                                    : item.resolveBestGoodbyeMp4(isStandard1280);
+                            if (mp4 != null && mp4.isFile()) {
+                                ui.post(new Runnable() {
+                                    @Override
+                                    public void run() {
+                                        playMp4InStage(stage, mp4);
+                                    }
+                                });
+                                return;
+                            }
                         }
-                        if (isStore && !item.powerOffPreviewUrl.isEmpty()) {
-                            String lower = item.powerOffPreviewUrl.toLowerCase(Locale.US);
-                            if (lower.endsWith(".mp4") || "video/mp4".equalsIgnoreCase(item.powerOffPreviewType)) {
+                        String url = isWelcome ? item.welcomePreviewUrl : item.powerOffPreviewUrl;
+                        String type = isWelcome ? item.welcomePreviewType : item.powerOffPreviewType;
+                        if (isStore && !url.isEmpty()) {
+                            String lower = url.toLowerCase(Locale.US);
+                            if (lower.endsWith(".mp4") || "video/mp4".equalsIgnoreCase(type)) {
                                 clearPreviewTempCache();
                                 File cacheDir = new File(repo.getBaseDir(), "cache");
-                                final File tmpMp4 = new File(cacheDir, "prev_" + LocalThemeRepository.sanitizeSlug(item.id) + ".mp4");
-                                storeClient.downloadFileStreamed(item.powerOffPreviewUrl, tmpMp4, "", 12L * 1024L * 1024L, null, null);
+                                final File tmpMp4 = new File(cacheDir, "prev_" + (isWelcome ? "wel_" : "gd_")
+                                        + LocalThemeRepository.sanitizeSlug(item.id) + ".mp4");
+                                storeClient.downloadFileStreamed(url, tmpMp4, "", 12L * 1024L * 1024L, null, null);
                                 ui.post(new Runnable() {
                                     @Override
                                     public void run() {
@@ -1131,7 +1326,7 @@ public class MainActivity extends Activity {
                                     }
                                 });
                             } else {
-                                final byte[] gifBytes = storeClient.downloadPreviewBytes(item.powerOffPreviewUrl, 11 * 1024 * 1024);
+                                final byte[] gifBytes = storeClient.downloadPreviewBytes(url, 11 * 1024 * 1024);
                                 ui.post(new Runnable() {
                                     @Override
                                     public void run() {
@@ -1145,7 +1340,7 @@ public class MainActivity extends Activity {
                             }
                             return;
                         }
-                        throw new Exception("No Goodbye Video preview available.");
+                        throw new Exception(isWelcome ? "No Welcome Video preview available." : "No Goodbye Video preview available.");
                     }
                 } catch (final Exception ex) {
                     ui.post(new Runnable() {
@@ -1219,8 +1414,11 @@ public class MainActivity extends Activity {
                             if (showingStoreTab) {
                                 renderStoreGrid();
                             }
-                            if (autoApplyAfter && installed != null) {
-                                applyThemeAsync(installed, installed.hasOnBoot, installed.hasPowerOff);
+                            boolean bootOk = installed != null && installed.hasOnBoot && splashWritesEnabled();
+                            if (autoApplyAfter && installed != null && (bootOk || installed.hasPowerOff)) {
+                                confirmAndApplyTheme(installed, bootOk, installed.hasPowerOff);
+                            } else if (autoApplyAfter && installed != null) {
+                                setStatus("Installed '" + item.name + "'. Boot Image writes are off, so nothing was applied.", COL_AMBER);
                             } else {
                                 setStatus("Installed '" + item.name + "'! Ready to apply.", COL_GREEN);
                             }
@@ -1235,6 +1433,39 @@ public class MainActivity extends Activity {
         }).start();
     }
 
+    private void confirmAndApplyTheme(final BootThemeItem item, final boolean applyBoot, final boolean applyGoodbye) {
+        boolean mismatch = false;
+        String warnMsg = null;
+        if (applyGoodbye && item.hasPowerOff) {
+            if (isStandard1280 && item.localGoodbye1280Mp4 == null && item.localGoodbyeMp4 != null) {
+                mismatch = true;
+                warnMsg = "This head unit is 1280x720, but '" + item.name
+                        + "' only includes a 1920x720 Goodbye Video.\n\n"
+                        + "1920x720 videos may freeze or display as a static frame on 1280x720 units. Apply anyway?";
+            } else if (!isStandard1280 && item.localGoodbyeMp4 == null && item.localGoodbye1280Mp4 != null) {
+                mismatch = true;
+                warnMsg = "This head unit is 1920x720, but '" + item.name
+                        + "' only includes a 1280x720 Goodbye Video.\n\n"
+                        + "The video may appear letterboxed or stretched on 1920x720 displays. Apply anyway?";
+            }
+        }
+        if (mismatch) {
+            new AlertDialog.Builder(this, AlertDialog.THEME_HOLO_DARK)
+                    .setTitle("Resolution Mismatch")
+                    .setMessage(warnMsg)
+                    .setPositiveButton("Apply Anyway", new DialogInterface.OnClickListener() {
+                        @Override
+                        public void onClick(DialogInterface dialog, int which) {
+                            applyThemeAsync(item, applyBoot, applyGoodbye);
+                        }
+                    })
+                    .setNegativeButton("Cancel", null)
+                    .show();
+            return;
+        }
+        applyThemeAsync(item, applyBoot, applyGoodbye);
+    }
+
     private void applyThemeAsync(final BootThemeItem item, final boolean applyBoot, final boolean applyGoodbye) {
         if (isBusy) return;
         isBusy = true;
@@ -1246,8 +1477,11 @@ public class MainActivity extends Activity {
                 try {
                     execHelper("ENSURE_BACKUPS");
 
-                    if (applyBoot && item.hasOnBoot && item.localSplash1920 != null) {
-                        setStatus("Encoding & flashing hardware-verified 1920x720 Boot Image...", COL_ACCENT);
+                    if (applyBoot && item.hasOnBoot && (item.localSplash1920 != null || item.localSplash1280 != null)) {
+                        if (!splashWritesEnabled()) {
+                            throw new Exception("Boot Image writes are turned off (video-only mode).");
+                        }
+                        setStatus("Encoding & flashing hardware-verified " + nativeResolution + " Boot Image...", COL_ACCENT);
                         File stockSplash = new File(repo.getBaseDir(), "splash_stock.img");
                         File candSplash = new File(repo.getActiveDir(), "splash_candidate.img");
                         JpuSplashBuilder.buildCustomSplashPartition(
@@ -1260,21 +1494,23 @@ public class MainActivity extends Activity {
                         repo.setActiveBootThemeId(item.id);
                     }
 
-                    if (applyGoodbye && item.hasPowerOff && item.localGoodbyeMp4 != null) {
-                        setStatus("Building & mounting Goodbye Video in RAM (zero /system writes)...", COL_ACCENT);
+                    File chosenGoodbye = item.resolveBestGoodbyeMp4(isStandard1280);
+                    File chosenWelcome = item.resolveBestWelcomeMp4(isStandard1280);
+                    if (applyGoodbye && item.hasPowerOff && chosenGoodbye != null) {
+                        setStatus("Applying Goodbye Video via NEMESIS LivePatch...", COL_ACCENT);
                         File stockApk = new File(repo.getBaseDir(), "WelcomeGoodbye_stock.apk");
                         File stockOdex = new File(repo.getBaseDir(), "WelcomeGoodbye_stock.odex");
                         File outApk = new File(repo.getActiveDir(), "WelcomeGoodbye_themed.apk");
                         File outOdex = new File(repo.getActiveDir(), "WelcomeGoodbye_themed.odex");
 
                         WelcomeApkBuilder.buildThemedWelcomeFiles(
-                                stockApk, stockOdex, item.localGoodbyeMp4, item.localWelcomeMp4, outApk, outOdex);
+                                stockApk, stockOdex, chosenGoodbye, chosenWelcome, outApk, outOdex);
                         repo.setActiveGoodbyeTheme(item.id, true);
 
                         execNemesis("service", "start", HELPER_SVC);
                         CmdResult res = execHelper("APPLY_GOODBYE");
                         if (res.rc != 0) {
-                            throw new Exception("Goodbye Video RAM mount failed: " + res.out);
+                            throw new Exception("Goodbye Video LivePatch failed: " + res.out);
                         }
                     }
 
@@ -1298,6 +1534,21 @@ public class MainActivity extends Activity {
     }
 
     private void promptRestoreStockDialog() {
+        if (!splashWritesEnabled()) {
+            // Boot Image writes are off, so the splash is stock and only the video can be restored.
+            new AlertDialog.Builder(this, AlertDialog.THEME_HOLO_DARK)
+                    .setTitle("Restore Factory Stock")
+                    .setItems(new String[] { "Restore Goodbye Video to Factory Stock" },
+                            new DialogInterface.OnClickListener() {
+                                @Override
+                                public void onClick(DialogInterface dialog, int which) {
+                                    restoreStockAsync(false, true);
+                                }
+                            })
+                    .setNegativeButton("Cancel", null)
+                    .show();
+            return;
+        }
         final String[] options = new String[] {
             "Restore BOTH to Factory Stock",
             "Restore Boot Image Only (keep Goodbye Video)",
@@ -1383,8 +1634,10 @@ public class MainActivity extends Activity {
                 try {
                     boolean isActBoot = item.id.equals(repo.getActiveBootThemeId());
                     boolean isActGood = item.id.equals(repo.getActiveGoodbyeThemeId());
-                    if (isActBoot) {
+                    if (isActBoot && splashWritesEnabled()) {
                         execHelper("RESTORE_STOCK_SPLASH");
+                        repo.setActiveBootThemeId("");
+                    } else if (isActBoot) {
                         repo.setActiveBootThemeId("");
                     }
                     if (isActGood) {

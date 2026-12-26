@@ -1,11 +1,13 @@
 [nemesis]
-version=1.1
+version=1.2
 id=gen5w.boot.themes
 name=Boot Themes
 type=application,service
-package-version=1.0.1
+package-version=1.1.0
 short-desc="Manage & download custom Boot Images and Goodbye Videos"
-detailed-desc="Browse, preview, download, and apply custom Boot Images and Goodbye Videos from market.ioniqthemes.com or USB, with instant factory stock restore and zero /system writes."
+detailed-desc="Browse, preview, download, and apply custom Boot Images and Goodbye Videos from market.ioniqthemes.com or USB, using NEMESIS LivePatch for Welcome/Goodbye videos and hardware-verified splash flashing."
+changelog="Use NEMESIS LivePatch for Welcome/Goodbye videos"
+favicon=icon.png
 os=any
 models=any
 preinstall=scripts/pre.sh
@@ -25,3 +27,19 @@ kind=sh
 path=svc/bootthemes-helper.sh
 uid=root
 mode=restart
+
+[patch.1]
+target=/system/app/WelcomeGoodbye.apk
+engine=exec
+tool=svc/lp-welcome.sh
+args=apk
+stop=com.mobis.welcome
+optional=1
+
+[patch.2]
+target=/system/app/WelcomeGoodbye.odex
+engine=exec
+tool=svc/lp-welcome.sh
+args=odex
+stop=com.mobis.welcome
+optional=1

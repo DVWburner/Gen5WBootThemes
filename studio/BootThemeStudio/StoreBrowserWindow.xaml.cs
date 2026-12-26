@@ -54,12 +54,13 @@ public partial class StoreBrowserWindow : Window
         string sort = (CmbSort.SelectedItem as ComboBoxItem)?.Tag as string ?? "newest";
         string? cat = CmbCategory.SelectedItem as string;
         string part = (CmbPart.SelectedItem as ComboBoxItem)?.Tag as string ?? "all";
+        string resolution = (CmbResolution.SelectedItem as ComboBoxItem)?.Tag as string ?? "all";
         string? q = TxtSearch.Text.Trim();
 
         try
         {
             var res = await BootThemeStoreClient.FetchCatalogAsync(
-                _baseUrl, sort, cat, part, q, _session?.Token);
+                _baseUrl, sort, cat, part, resolution, q, _session?.Token);
             LstItems.ItemsSource = res.Items;
             TxtStatus.Text = $"Showing {res.Items.Count} Boot Theme(s).";
         }

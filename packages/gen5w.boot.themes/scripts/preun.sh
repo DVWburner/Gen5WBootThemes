@@ -82,30 +82,55 @@ is_valid_splash_file() {
     return $?
 }
 
-# 1. Stop WelcomeService & unmount any RAM bind-mounts
+# 1. Stop WelcomeService; let LivePatch tear down its own mounts, only umount legacy non-LivePatch mounts
 am force-stop com.mobis.welcome >/dev/null 2>&1
-if grep -q "/system/app/WelcomeGoodbye.odex" /proc/mounts 2>/dev/null; then
-    umount /system/app/WelcomeGoodbye.odex 2>>"$LOG"
-fi
-if grep -q "/system/app/WelcomeGoodbye.apk" /proc/mounts 2>/dev/null; then
-    umount /system/app/WelcomeGoodbye.apk 2>>"$LOG"
+if ! /system/xbin/nemesis livepatch status 2>/dev/null | grep -q "/system/app/WelcomeGoodbye"; then
+    if grep -q "/system/app/WelcomeGoodbye.odex" /proc/mounts 2>/dev/null; then
+        umount /system/app/WelcomeGoodbye.odex 2>>"$LOG"
+    fi
+    if grep -q "/system/app/WelcomeGoodbye.apk" /proc/mounts 2>/dev/null; then
+        umount /system/app/WelcomeGoodbye.apk 2>>"$LOG"
+    fi
 fi
 am startservice -n com.mobis.welcome/.WelcomeService >/dev/null 2>&1
 
 # 2. Remove any leftover bootanimation.zip
 rm -f /data/local/bootanimation.zip 2>/dev/null
 
-# 3. Restore factory stock splash partition (only if backup AND target partition pass splash magic checks)
+# Write the factory backup to one splash device, only if it differs, then cmp-verify.
+restore_splash_dev() {
+    dev="$1"
+    if [ -z "$dev" ] || [ ! -b "$dev" ]; then
+        return 0
+    fi
+    if cmp "$STOCK_IMG" "$dev" >/dev/null 2>&1; then
+        echo "$dev already matches the factory backup; not rewritten" >> "$LOG"
+        return 0
+    fi
+    if ! has_splash_magic "$dev"; then
+        echo "[ERROR] $dev failed the splash magic check; not written" >> "$LOG"
+        return 1
+    fi
+    dd if="$STOCK_IMG" of="$dev" bs=65536 >> "$LOG" 2>&1
+    sync
+    if cmp "$STOCK_IMG" "$dev" >> "$LOG" 2>&1; then
+        echo "[OK] Restored and verified factory splash on $dev" >> "$LOG"
+        return 0
+    fi
+    echo "[ERROR] Verify failed after restoring $dev" >> "$LOG"
+    return 1
+}
+
+# 3. Restore factory stock splash partition (only if writes are enabled, backup is valid, and partition differs)
 STOCK_IMG="$BASE/splash_stock.img"
 resolve_splash_devs
+if [ -e "$BASE/splash_writes_disabled" ] || [ -L "$BASE/splash_writes_disabled" ]; then
+    echo "Boot Image writes are disabled; splash partitions left untouched" >> "$LOG"
+elif is_valid_splash_file "$STOCK_IMG"; then
+    restore_splash_dev "$SPLASH_DEV"
+    restore_splash_dev "$SPLASH_MIRROR_DEV"
+fi
 if is_valid_splash_file "$STOCK_IMG"; then
-    if [ -n "$SPLASH_DEV" ] && [ -b "$SPLASH_DEV" ] && has_splash_magic "$SPLASH_DEV"; then
-        dd if="$STOCK_IMG" of="$SPLASH_DEV" bs=65536 >> "$LOG" 2>&1
-    fi
-    if [ -n "$SPLASH_MIRROR_DEV" ] && [ -b "$SPLASH_MIRROR_DEV" ] && has_splash_magic "$SPLASH_MIRROR_DEV"; then
-        dd if="$STOCK_IMG" of="$SPLASH_MIRROR_DEV" bs=65536 >> "$LOG" 2>&1
-    fi
-    sync
     # Keep verified splash_stock.img safe in /oem_data just in case
     cp "$STOCK_IMG" /oem_data/boot_themes_splash_stock.img 2>/dev/null
 fi

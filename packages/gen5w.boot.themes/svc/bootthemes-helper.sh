@@ -17,6 +17,9 @@ ACTIVE_ODEX="$ACTIVE_DIR/WelcomeGoodbye_themed.odex"
 ACTIVE_VIDEO_ENABLED="$ACTIVE_DIR/goodbye_enabled"
 CANDIDATE_SPLASH="$ACTIVE_DIR/splash_candidate.img"
 STOCK_SPLASH="$BASE/splash_stock.img"
+# When anything exists at this path, the helper never writes the splash partitions (video-only mode).
+# Created as a directory so mkdir/rmdir never follow a symlink planted in world-writable $BASE.
+SPLASH_DISABLED_FLAG="$BASE/splash_writes_disabled"
 
 SPLASH_DEV=""
 SPLASH_MIRROR_DEV=""
@@ -94,6 +97,24 @@ is_valid_splash_file() {
     fi
     has_splash_magic "$1"
     return $?
+}
+
+splash_writes_disabled() {
+    [ -e "$SPLASH_DISABLED_FLAG" ] || [ -L "$SPLASH_DISABLED_FLAG" ]
+}
+
+# Succeeds only if every resolved splash device already holds exactly the bytes of $1.
+# Call resolve_splash_devs first.
+splash_devs_match_file() {
+    src="$1"
+    if [ -z "$SPLASH_DEV" ] || [ ! -b "$SPLASH_DEV" ]; then
+        return 1
+    fi
+    cmp "$src" "$SPLASH_DEV" >/dev/null 2>&1 || return 1
+    if [ -n "$SPLASH_MIRROR_DEV" ]; then
+        cmp "$src" "$SPLASH_MIRROR_DEV" >/dev/null 2>&1 || return 1
+    fi
+    return 0
 }
 
 is_mounted() {
@@ -223,19 +244,56 @@ ensure_stock_captures() {
         chmod 644 "$STOCK_SPLASH" 2>/dev/null
     fi
 
-    if [ ! -s "$BASE/WelcomeGoodbye_stock.apk" ] && ! is_mounted "$TARGET_APK" && [ -f "$TARGET_APK" ]; then
-        cp "$TARGET_APK" "$BASE/WelcomeGoodbye_stock.apk" 2>/dev/null
+    if [ ! -s "$BASE/WelcomeGoodbye_stock.apk" ]; then
+        if /system/xbin/nemesis livepatch stock "$TARGET_APK" "$BASE/WelcomeGoodbye_stock.apk" >> "$LOG" 2>&1; then
+            log_msg "[OK] Captured stock WelcomeGoodbye.apk via LivePatch"
+        elif ! is_mounted "$TARGET_APK" && [ -f "$TARGET_APK" ]; then
+            cp "$TARGET_APK" "$BASE/WelcomeGoodbye_stock.apk" 2>/dev/null
+        fi
         chmod 644 "$BASE/WelcomeGoodbye_stock.apk" 2>/dev/null
     fi
-    if [ ! -s "$BASE/WelcomeGoodbye_stock.odex" ] && ! is_mounted "$TARGET_ODEX" && [ -f "$TARGET_ODEX" ]; then
-        cp "$TARGET_ODEX" "$BASE/WelcomeGoodbye_stock.odex" 2>/dev/null
+    if [ ! -s "$BASE/WelcomeGoodbye_stock.odex" ]; then
+        if /system/xbin/nemesis livepatch stock "$TARGET_ODEX" "$BASE/WelcomeGoodbye_stock.odex" >> "$LOG" 2>&1; then
+            log_msg "[OK] Captured stock WelcomeGoodbye.odex via LivePatch"
+        elif ! is_mounted "$TARGET_ODEX" && [ -f "$TARGET_ODEX" ]; then
+            cp "$TARGET_ODEX" "$BASE/WelcomeGoodbye_stock.odex" 2>/dev/null
+        fi
         chmod 644 "$BASE/WelcomeGoodbye_stock.odex" 2>/dev/null
     fi
+}
+
+has_livepatch() {
+    /system/xbin/nemesis livepatch status >/dev/null 2>&1
+    return $?
+}
+
+sync_welcome_livepatch() {
+    if has_livepatch; then
+        /system/xbin/nemesis livepatch repair gen5w.boot.themes >> "$LOG" 2>&1
+        rc=$?
+        if [ "$rc" = "0" ]; then
+            log_msg "[OK] Synced WelcomeGoodbye via NEMESIS LivePatch"
+            restart_welcome_if_booted
+            return 0
+        fi
+        log_msg "ERROR: nemesis livepatch repair gen5w.boot.themes failed (rc=$rc)"
+        echo "ERROR: LivePatch repair failed (rc=$rc)"
+        return 1
+    fi
+    # Fallback only if LivePatch is unavailable on older NEMESIS
+    unmount_welcome
+    mount_welcome_active
+    return 0
 }
 
 flash_splash_file() {
     src="$1"
     label="$2"
+    if splash_writes_disabled; then
+        log_msg "Refusing to flash $label: Boot Image writes are disabled ($SPLASH_DISABLED_FLAG)"
+        echo "ERROR: Boot Image writes are disabled"
+        return 1
+    fi
     if [ ! -r "$src" ]; then
         log_msg "ERROR: Splash image not found: $src"
         echo "ERROR: Splash image not found: $src"
@@ -303,6 +361,60 @@ flash_splash_file() {
     return 1
 }
 
+# Put the factory splash back, only writing if the partitions actually differ from it.
+restore_stock_splash() {
+    label="$1"
+    if splash_writes_disabled; then
+        log_msg "Boot Image writes are disabled; splash partitions left untouched ($label)"
+        echo "OK"
+        return 0
+    fi
+    if ! is_valid_splash_file "$STOCK_SPLASH"; then
+        log_msg "ERROR: No valid factory splash backup at $STOCK_SPLASH; nothing to restore"
+        echo "ERROR: Factory splash backup missing or invalid"
+        return 1
+    fi
+    resolve_splash_devs
+    if splash_devs_match_file "$STOCK_SPLASH"; then
+        log_msg "Splash partitions already match the factory backup; no write needed ($label)"
+        echo "OK"
+        return 0
+    fi
+    flash_splash_file "$STOCK_SPLASH" "$label"
+    return $?
+}
+
+disable_splash_writes() {
+    ensure_stock_captures
+    if is_valid_splash_file "$STOCK_SPLASH" && ! splash_devs_match_file "$STOCK_SPLASH"; then
+        log_msg "Refusing to disable Boot Image writes: splash partitions differ from the factory backup"
+        echo "ERROR: A custom Boot Image is active. Restore the stock Boot Image first."
+        return 1
+    fi
+    mkdir "$SPLASH_DISABLED_FLAG" 2>/dev/null
+    if ! splash_writes_disabled; then
+        log_msg "ERROR: Could not create $SPLASH_DISABLED_FLAG"
+        echo "ERROR: Could not save the setting"
+        return 1
+    fi
+    log_msg "Boot Image writes disabled"
+    echo "OK"
+    return 0
+}
+
+enable_splash_writes() {
+    rmdir "$SPLASH_DISABLED_FLAG" 2>/dev/null
+    rm -f "$SPLASH_DISABLED_FLAG" 2>/dev/null
+    if splash_writes_disabled; then
+        log_msg "ERROR: Could not remove $SPLASH_DISABLED_FLAG"
+        echo "ERROR: Could not save the setting"
+        return 1
+    fi
+    log_msg "Boot Image writes enabled"
+    echo "OK"
+    return 0
+}
+
 # Handle direct CLI invocations from the Boot Themes app via `/system/xbin/nemesis root -c "sh ... <CMD>"`
 CMD="$1"
 case "$CMD" in
@@ -316,29 +428,42 @@ case "$CMD" in
         exit $?
         ;;
     RESTORE_STOCK_SPLASH)
-        flash_splash_file "$STOCK_SPLASH" "Factory Stock Boot Image"
+        restore_stock_splash "Factory Stock Boot Image"
+        exit $?
+        ;;
+    DISABLE_SPLASH_WRITES)
+        disable_splash_writes
+        exit $?
+        ;;
+    ENABLE_SPLASH_WRITES)
+        enable_splash_writes
         exit $?
         ;;
     APPLY_GOODBYE)
-        unmount_welcome
-        mount_welcome_active
-        echo "OK"
-        exit 0
+        sync_welcome_livepatch
+        rc=$?
+        if [ "$rc" = "0" ]; then
+            echo "OK"
+        fi
+        exit $rc
         ;;
     RESTORE_STOCK_GOODBYE)
         echo "0" > "$ACTIVE_VIDEO_ENABLED"
         chmod 666 "$ACTIVE_VIDEO_ENABLED" 2>/dev/null
-        unmount_welcome
         rm -f "$ACTIVE_APK" "$ACTIVE_ODEX" 2>/dev/null
-        echo "OK"
-        exit 0
+        sync_welcome_livepatch
+        rc=$?
+        if [ "$rc" = "0" ]; then
+            echo "OK"
+        fi
+        exit $rc
         ;;
     RESTORE_ALL_STOCK)
         echo "0" > "$ACTIVE_VIDEO_ENABLED"
         chmod 666 "$ACTIVE_VIDEO_ENABLED" 2>/dev/null
-        unmount_welcome
         rm -f "$ACTIVE_APK" "$ACTIVE_ODEX" "$ACTIVE_DIR/boot_theme_id" "$ACTIVE_DIR/goodbye_theme_id" 2>/dev/null
-        flash_splash_file "$STOCK_SPLASH" "Factory Stock Boot Image"
+        sync_welcome_livepatch
+        restore_stock_splash "Factory Stock Boot Image"
         exit $?
         ;;
     SCAN_USB)
@@ -379,8 +504,11 @@ if [ -d "/data/nemesis/boot_customizer" ]; then
     echo "1" > /data/nemesis/boot_customizer/restored_flag 2>/dev/null
 fi
 
-# Mount active Goodbye/Welcome video in RAM early in boot
-mount_welcome_active
+# When LivePatch is present, LivePatch owns the WelcomeGoodbye mounts before zygote starts!
+# Only run manual bind-mount fallback if LivePatch is absent.
+if ! has_livepatch; then
+    mount_welcome_active
+fi
 
 # Watch for USB emergency kill-switch (`RESTORE_STOCK.txt` or `RESTORE_BOOT_THEMES.txt`)
 check_usb_killswitch() {
@@ -396,16 +524,15 @@ check_usb_killswitch() {
 }
 
 while true; do
-    # Re-verify mount in case anything unmounted it, and check USB kill-switch
     usb_hit="$(check_usb_killswitch)"
     if [ -n "$usb_hit" ]; then
         log_msg "USB RESTORE_STOCK kill-switch detected on $usb_hit! Restoring stock..."
         echo "0" > "$ACTIVE_VIDEO_ENABLED"
         chmod 666 "$ACTIVE_VIDEO_ENABLED" 2>/dev/null
-        unmount_welcome
         rm -f "$ACTIVE_APK" "$ACTIVE_ODEX" "$ACTIVE_DIR/boot_theme_id" "$ACTIVE_DIR/goodbye_theme_id" 2>/dev/null
+        sync_welcome_livepatch >/dev/null 2>&1
         if is_valid_splash_file "$STOCK_SPLASH"; then
-            flash_splash_file "$STOCK_SPLASH" "Factory Stock Boot Image (USB Kill-Switch)" >/dev/null 2>&1
+            restore_stock_splash "Factory Stock Boot Image (USB Kill-Switch)" >/dev/null 2>&1
         fi
         if [ -w "$usb_hit" ]; then
             echo "Restored stock Boot Image & Goodbye Video at $(date 2>/dev/null)" > "$usb_hit/BOOT_THEMES_RESTORED.txt" 2>/dev/null
@@ -415,7 +542,9 @@ while true; do
             sleep 10
         done
     else
-        mount_welcome_active
+        if ! has_livepatch; then
+            mount_welcome_active
+        fi
     fi
     sleep 10
 done

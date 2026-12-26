@@ -79,6 +79,8 @@ public static partial class BootThemePackager
             errs.Add("At least one part (Boot Image or Goodbye Video) must be enabled.");
         if (!m.HasPowerOff && m.HasWelcomeVideo)
             errs.Add("Separate Welcome Video requires Goodbye Video (Power Off) to be enabled.");
+        if (!StudioConstants.IsSupportedResolution(m.Resolution))
+            errs.Add($"Unsupported resolution '{m.Resolution}'. Allowed values: '1920x720' or '1280x720'.");
         if (m.Description != null && m.Description.Length > 2000)
             errs.Add("Description must be 2,000 characters or fewer.");
         return errs;
@@ -97,10 +99,25 @@ public static partial class BootThemePackager
         if (metaErrs.Count > 0)
             throw new InvalidOperationException(string.Join("\n", metaErrs));
 
-        if (manifest.HasOnBoot && bootAssets == null)
-            throw new InvalidOperationException("Boot Image is enabled, but no Boot Image has been loaded.");
-        if (manifest.HasPowerOff && (videoAssets == null || !File.Exists(videoAssets.GoodbyeMp4Path)))
-            throw new InvalidOperationException("Goodbye Video is enabled, but no video has been converted yet.");
+        string normRes = StudioConstants.NormalizeResolution(manifest.Resolution);
+        bool is1280 = normRes == StudioConstants.ResolutionStandard1280;
+
+        if (manifest.HasOnBoot)
+        {
+            if (bootAssets == null)
+                throw new InvalidOperationException("Boot Image is enabled, but no Boot Image has been loaded.");
+            if (!string.Equals(bootAssets.TargetResolution, normRes, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException($"Boot Image was rendered for {bootAssets.TargetResolution}, not {normRes}.");
+            if (!is1280 && bootAssets.Splash1920Jpg == null)
+                throw new InvalidOperationException("Missing 1920x720 Boot Image asset.");
+        }
+        if (manifest.HasPowerOff)
+        {
+            if (videoAssets == null || !File.Exists(videoAssets.GoodbyeMp4Path))
+                throw new InvalidOperationException("Goodbye Video is enabled, but no video has been converted yet.");
+            if (!string.Equals(videoAssets.TargetResolution, normRes, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException($"Video was converted for {videoAssets.TargetResolution}, not {normRes}. Please click 'Convert & Build Previews' again.");
+        }
 
         manifest.HasWelcomeVideo = manifest.HasPowerOff
                                    && videoAssets?.WelcomeMp4Path != null
@@ -108,7 +125,9 @@ public static partial class BootThemePackager
         manifest.PowerOffDurationMs = manifest.HasPowerOff ? videoAssets?.DurationMs : null;
         manifest.WelcomeDurationMs = manifest.HasWelcomeVideo ? videoAssets?.WelcomeDurationMs : null;
         manifest.FormatVersion = 1;
-        manifest.Resolution = "1920x720";
+        manifest.Resolution = normRes;
+        manifest.MinAppVersion = is1280 ? "1.1.0" : "1.0.0";
+        manifest.CompatibleVersions = is1280 ? ["1.1.0+"] : ["1.0.0+"];
 
         byte[] manifestBytes = JsonSerializer.SerializeToUtf8Bytes(
             manifest,
@@ -127,7 +146,10 @@ public static partial class BootThemePackager
             if (manifest.HasOnBoot && bootAssets != null)
             {
                 WriteBytesEntry(za, "preview_onboot.jpg", bootAssets.Preview960Jpg, CompressionLevel.NoCompression);
-                WriteBytesEntry(za, "onboot/splash_1920x720.jpg", bootAssets.Splash1920Jpg, CompressionLevel.NoCompression);
+                if (!is1280 && bootAssets.Splash1920Jpg != null)
+                {
+                    WriteBytesEntry(za, "onboot/splash_1920x720.jpg", bootAssets.Splash1920Jpg, CompressionLevel.NoCompression);
+                }
                 WriteBytesEntry(za, "onboot/splash_1280x720.jpg", bootAssets.Splash1280Jpg, CompressionLevel.NoCompression);
             }
 
@@ -138,20 +160,20 @@ public static partial class BootThemePackager
                     : "preview_poweroff.gif";
                 WriteBytesEntry(za, prevName, videoAssets.PreviewGifOrMp4Bytes, CompressionLevel.NoCompression);
                 WriteBytesEntry(za, "preview_poweroff_poster.jpg", videoAssets.Poster960Jpg, CompressionLevel.NoCompression);
-                WriteFileEntry(za, "poweroff/goodbye_1920x720.mp4", videoAssets.GoodbyeMp4Path, CompressionLevel.NoCompression);
+                WriteFileEntry(za, $"poweroff/goodbye_{normRes}.mp4", videoAssets.GoodbyeMp4Path, CompressionLevel.NoCompression);
                 if (manifest.HasWelcomeVideo && !string.IsNullOrWhiteSpace(videoAssets.WelcomeMp4Path))
                 {
-                    WriteFileEntry(za, "poweroff/welcome_1920x720.mp4", videoAssets.WelcomeMp4Path!, CompressionLevel.NoCompression);
+                    WriteFileEntry(za, $"poweroff/welcome_{normRes}.mp4", videoAssets.WelcomeMp4Path!, CompressionLevel.NoCompression);
                 }
             }
         }
 
-        // Run strict v1.1 audit on the built zip before committing!
+        // Run strict Store audit on the built zip before committing!
         var audit = ValidateZipArchive(tmpZip);
         if (!audit.IsValid)
         {
             try { File.Delete(tmpZip); } catch { }
-            throw new InvalidOperationException("Built archive failed v1.1 Store audit:\n• " + string.Join("\n• ", audit.Errors));
+            throw new InvalidOperationException("Built archive failed Store audit:\n• " + string.Join("\n• ", audit.Errors));
         }
 
         File.Move(tmpZip, outputZipPath, overwrite: true);
@@ -242,11 +264,23 @@ public static partial class BootThemePackager
 
         res.Errors.AddRange(ValidateMetadata(manifest));
 
+        string normRes = StudioConstants.NormalizeResolution(manifest.Resolution);
+        bool is1280 = normRes == StudioConstants.ResolutionStandard1280;
+        var (payW, payH, prevW, prevH) = StudioConstants.GetDimensionsForResolution(normRes);
+
         if (manifest.HasOnBoot)
         {
-            CheckImageEntry(entriesByName, "preview_onboot", 960, 360, StudioConstants.MaxStaticPreviewBytes, required: true, res);
-            CheckImageEntry(entriesByName, "onboot/splash_1920x720", 1920, 720, StudioConstants.MaxSplashBytes, required: true, res, checkJpuWarn: true);
-            CheckImageEntry(entriesByName, "onboot/splash_1280x720", 1280, 720, StudioConstants.MaxSplashBytes, required: false, res, checkJpuWarn: true);
+            CheckImageEntry(entriesByName, "preview_onboot", prevW, prevH, StudioConstants.MaxStaticPreviewBytes, required: true, res);
+            if (is1280)
+            {
+                CheckImageEntry(entriesByName, "onboot/splash_1280x720", 1280, 720, StudioConstants.MaxSplashBytes, required: true, res, checkJpuWarn: true);
+                CheckImageEntry(entriesByName, "onboot/splash_1920x720", 1920, 720, StudioConstants.MaxSplashBytes, required: false, res, checkJpuWarn: true);
+            }
+            else
+            {
+                CheckImageEntry(entriesByName, "onboot/splash_1920x720", 1920, 720, StudioConstants.MaxSplashBytes, required: true, res, checkJpuWarn: true);
+                CheckImageEntry(entriesByName, "onboot/splash_1280x720", 1280, 720, StudioConstants.MaxSplashBytes, required: false, res, checkJpuWarn: true);
+            }
         }
         else
         {
@@ -256,7 +290,7 @@ public static partial class BootThemePackager
 
         if (manifest.HasPowerOff)
         {
-            CheckImageEntry(entriesByName, "preview_poweroff_poster", 960, 360, StudioConstants.MaxStaticPreviewBytes, required: true, res);
+            CheckImageEntry(entriesByName, "preview_poweroff_poster", prevW, prevH, StudioConstants.MaxStaticPreviewBytes, required: true, res);
             bool hasPrevGif = entriesByName.TryGetValue("preview_poweroff.gif", out var prevGif);
             bool hasPrevMp4 = entriesByName.TryGetValue("preview_poweroff.mp4", out var prevMp4);
             if (!hasPrevGif && !hasPrevMp4)
@@ -269,11 +303,11 @@ public static partial class BootThemePackager
             {
                 if (prevMp4!.Length > StudioConstants.MaxPowerOffPreviewBytes)
                     res.Errors.Add("preview_poweroff.mp4 exceeds 10 MB limit.");
-                CheckMp4Entry(entriesByName, "preview_poweroff.mp4", required: true, res, expectedW: 960, expectedH: 360, maxBytes: StudioConstants.MaxPowerOffPreviewBytes);
+                CheckMp4Entry(entriesByName, "preview_poweroff.mp4", required: true, res, expectedW: prevW, expectedH: prevH, maxBytes: StudioConstants.MaxPowerOffPreviewBytes);
             }
 
-            CheckMp4Entry(entriesByName, "poweroff/goodbye_1920x720.mp4", required: true, res, expectedW: 1920, expectedH: 720, maxBytes: StudioConstants.MaxPayloadMp4Bytes);
-            CheckMp4Entry(entriesByName, "poweroff/welcome_1920x720.mp4", required: false, res, expectedW: 1920, expectedH: 720, maxBytes: StudioConstants.MaxPayloadMp4Bytes);
+            CheckMp4Entry(entriesByName, $"poweroff/goodbye_{normRes}.mp4", required: true, res, expectedW: payW, expectedH: payH, maxBytes: StudioConstants.MaxPayloadMp4Bytes);
+            CheckMp4Entry(entriesByName, $"poweroff/welcome_{normRes}.mp4", required: false, res, expectedW: payW, expectedH: payH, maxBytes: StudioConstants.MaxPayloadMp4Bytes);
         }
         else
         {
@@ -347,14 +381,22 @@ public static partial class BootThemePackager
             prevOffExt = ".mp4";
         }
 
+        string normRes = StudioConstants.NormalizeResolution(manifest.Resolution);
+        string? extractedGoodbye = ExtractEntryToDisk($"poweroff/goodbye_{normRes}.mp4", $"loaded_goodbye_{normRes}.mp4")
+                                   ?? ExtractEntryToDisk("poweroff/goodbye_1920x720.mp4", "loaded_goodbye_1920x720.mp4")
+                                   ?? ExtractEntryToDisk("poweroff/goodbye_1280x720.mp4", "loaded_goodbye_1280x720.mp4");
+        string? extractedWelcome = ExtractEntryToDisk($"poweroff/welcome_{normRes}.mp4", $"loaded_welcome_{normRes}.mp4")
+                                   ?? ExtractEntryToDisk("poweroff/welcome_1920x720.mp4", "loaded_welcome_1920x720.mp4")
+                                   ?? ExtractEntryToDisk("poweroff/welcome_1280x720.mp4", "loaded_welcome_1280x720.mp4");
+
         return new LoadedBootThemeProject
         {
             Manifest = manifest,
             Splash1920Bytes = ReadMatch("onboot/splash_1920x720"),
             Splash1280Bytes = ReadMatch("onboot/splash_1280x720"),
             PreviewOnBootBytes = ReadMatch("preview_onboot"),
-            ExtractedGoodbyeMp4Path = ExtractEntryToDisk("poweroff/goodbye_1920x720.mp4", "loaded_goodbye_1920x720.mp4"),
-            ExtractedWelcomeMp4Path = ExtractEntryToDisk("poweroff/welcome_1920x720.mp4", "loaded_welcome_1920x720.mp4"),
+            ExtractedGoodbyeMp4Path = extractedGoodbye,
+            ExtractedWelcomeMp4Path = extractedWelcome,
             PreviewPowerOffBytes = prevOffBytes,
             PreviewPowerOffExt = prevOffExt,
             Poster960Bytes = ReadMatch("preview_poweroff_poster")

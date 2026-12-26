@@ -53,31 +53,61 @@ public final class WelcomeApkBuilder {
 
         boolean hasSeparateWelcome = (optionalWelcomeMp4 != null && optionalWelcomeMp4.isFile());
 
-        // Map of APK entry names -> source MP4 File to store uncompressed (4-byte aligned)
+        // Inspect stock APK to discover every real (> 1024 byte) res/raw/welcome_*.mp4 slot on THIS car!
+        // This automatically supports BOTH 1920x720 units (Ioniq 5 / EV6 / Genesis) AND 1280x720 units
+        // (e.g. Veloster N using welcome_hyundai_1280.mp4 / welcome_hyundai_new_1280.mp4 / welcome_n_mode_1280.mp4),
+        // while keeping WelcomeGoodbye_themed.apk compact by leaving 5-byte dummy stubs untouched!
         Map<String, File> replacements = new HashMap<String, File>();
-        if (hasSeparateWelcome) {
-            // Slot 2130903040 = welcome_disney_100_1920.mp4 -> Welcome (G)
-            // Slot 2130903044 = welcome_hyundai_jong_e_1920.mp4 -> Goodbye (H)
-            replacements.put("res/raw/welcome_disney_100_1920.mp4", optionalWelcomeMp4);
-            replacements.put("res/raw/welcome_hyundai_jong_e_1920.mp4", goodbyeMp4);
-            replacements.put("res/raw/welcome_hyundai_new_jong_e_1920.mp4", goodbyeMp4);
-        } else {
-            // Replace all active 1920/brand MP4 slots with goodbyeMp4 so it works across all Gen5W variants
-            // without even needing an .odex patch!
-            String[] slots = new String[] {
+        ZipFile scanZip = new ZipFile(stockApk);
+        try {
+            Enumeration<? extends ZipEntry> scanEn = scanZip.entries();
+            while (scanEn.hasMoreElements()) {
+                ZipEntry ze = scanEn.nextElement();
+                String n = ze.getName();
+                if (n.startsWith("res/raw/welcome_") && n.endsWith(".mp4") && ze.getSize() > 1024) {
+                    replacements.put(n, goodbyeMp4);
+                }
+            }
+        } finally {
+            scanZip.close();
+        }
+
+        // Fallback if stock APK had unexpected stub sizes
+        if (replacements.isEmpty()) {
+            String[] fallbackSlots = new String[] {
                 "res/raw/welcome_disney_100_1920.mp4",
                 "res/raw/welcome_hyundai_jong_e_1920.mp4",
                 "res/raw/welcome_hyundai_new_jong_e_1920.mp4",
                 "res/raw/welcome_hyundai_1920.mp4",
                 "res/raw/welcome_hyundai_new_1920.mp4",
+                "res/raw/welcome_hyundai_1280.mp4",
+                "res/raw/welcome_hyundai_new_1280.mp4",
+                "res/raw/welcome_kia.mp4",
                 "res/raw/welcome_kia_jong_e_1920.mp4",
                 "res/raw/welcome_kia_new_1920.mp4",
+                "res/raw/welcome_kia_new_1280.mp4",
                 "res/raw/welcome_genesis.mp4",
-                "res/raw/welcome_n_mode_1920.mp4"
+                "res/raw/welcome_n_mode_1920.mp4",
+                "res/raw/welcome_n_mode_1280.mp4"
             };
-            for (String s : slots) {
+            for (String s : fallbackSlots) {
                 replacements.put(s, goodbyeMp4);
             }
+        }
+
+        // Handle optional separate Welcome vs Goodbye ODEX routing FIRST so we know whether the firmware's
+        // ODEX matched; if it matched, place welcomeMp4 in slot 2130903040 (welcome_disney_100_1920.mp4)
+        // and goodbyeMp4 in slot 2130903044 (welcome_hyundai_jong_e_1920.mp4) — works on 1920 & 1280 alike!
+        if (outThemedOdex.exists()) outThemedOdex.delete();
+        boolean odexPatched = false;
+        if (hasSeparateWelcome && stockOdex != null && stockOdex.isFile()) {
+            odexPatched = patchOdexSeparateWelcomeGoodbye(stockOdex, outThemedOdex);
+        }
+        if (hasSeparateWelcome && odexPatched) {
+            // Clear unused stock video slots and map ONLY the two routed slots cleanly
+            replacements.clear();
+            replacements.put("res/raw/welcome_disney_100_1920.mp4", optionalWelcomeMp4);
+            replacements.put("res/raw/welcome_hyundai_jong_e_1920.mp4", goodbyeMp4);
         }
 
         // Precompute CRC32 + exact length of custom MP4s without loading 35 MB into heap!
@@ -171,23 +201,17 @@ public final class WelcomeApkBuilder {
             throw new IOException("Failed saving themed WelcomeGoodbye.apk");
         }
         outThemedApk.setReadable(true, false);
-
-        // Handle optional separate Welcome vs Goodbye ODEX routing
-        if (outThemedOdex.exists()) outThemedOdex.delete();
-        if (hasSeparateWelcome && stockOdex != null && stockOdex.isFile()) {
-            patchOdexSeparateWelcomeGoodbye(stockOdex, outThemedOdex);
-        }
     }
 
-    private static void patchOdexSeparateWelcomeGoodbye(File stockOdex, File outOdex) throws IOException {
+    private static boolean patchOdexSeparateWelcomeGoodbye(File stockOdex, File outOdex) throws IOException {
         byte[] odex = JpuSplashBuilder.readFileBytes(stockOdex);
         if (odex.length < 80 || odex[0] != 'd' || odex[1] != 'e' || odex[2] != 'y' || odex[3] != '\n') {
-            return;
+            return false;
         }
         int dexOff = readInt32LE(odex, 8);
         int dexLen = readInt32LE(odex, 12);
         if (dexOff < 40 || dexLen < 128 || dexOff + dexLen > odex.length) {
-            return;
+            return false;
         }
 
         // Locate VariantCoding == 0x36 branch in WelcomeService.m():
@@ -204,7 +228,7 @@ public final class WelcomeApkBuilder {
                 break;
             }
         }
-        if (matchIdx < 0) return;
+        if (matchIdx < 0) return false;
 
         // NOP out `if-ne v0, v1, +18` so it enters the Disney block:
         // Inside the Disney block:
@@ -219,16 +243,19 @@ public final class WelcomeApkBuilder {
         odex[matchIdx + 9] = 0;
 
         int constStrCount = 0;
+        boolean patchedSecond = false;
         for (int j = matchIdx + 10; j < Math.min(dexOff + dexLen - 8, matchIdx + 48); j += 2) {
             if ((odex[j] & 0xFF) == 0x1A && (odex[j + 1] & 0xFF) == 0x00
                     && (odex[j + 2] & 0xFF) == 0x33 && (odex[j + 3] & 0xFF) == 0x01) {
                 constStrCount++;
                 if (constStrCount == 2) {
                     odex[j + 2] = 0x37; // 307 + 4 = 311 ("...2130903044")
+                    patchedSecond = true;
                     break;
                 }
             }
         }
+        if (!patchedSecond) return false;
 
         // Update DEX Adler32 checksum over dexOff+12 .. dexOff+dexLen
         Adler32 adler = new Adler32();
@@ -243,8 +270,11 @@ public final class WelcomeApkBuilder {
         } finally {
             fos.close();
         }
-        tmp.renameTo(outOdex);
+        if (!tmp.renameTo(outOdex)) {
+            return false;
+        }
         outOdex.setReadable(true, false);
+        return true;
     }
 
     private static long[] computeCrcAndLength(File f) throws IOException {

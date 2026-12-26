@@ -45,10 +45,73 @@ public partial class MainWindow : Window
         CmbCategory.SelectedIndex = 0;
 
         RefreshEncoderLabel();
+        UpdateResolutionUi();
         UpdatePartStates();
 
         Loaded += MainWindow_Loaded;
         Closed += MainWindow_Closed;
+    }
+
+    private string CurrentTargetResolution =>
+        StudioConstants.NormalizeResolution((CmbResolution?.SelectedItem as ComboBoxItem)?.Tag as string);
+
+    private void SelectResolutionInUi(string? resolution)
+    {
+        if (CmbResolution == null) return;
+        string norm = StudioConstants.NormalizeResolution(resolution);
+        CmbResolution.SelectedIndex = norm == StudioConstants.ResolutionStandard1280 ? 1 : 0;
+    }
+
+    private void CmbResolution_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (!IsLoaded) return;
+        UpdateResolutionUi();
+        if (_rawBootSourceBitmap != null)
+            RebuildBootImageAssets();
+        if (_processedVideoAssets != null
+            && !string.Equals(_processedVideoAssets.TargetResolution, CurrentTargetResolution, StringComparison.OrdinalIgnoreCase))
+        {
+            StopMediaPreview();
+            _processedVideoAssets = null;
+            BtnSwitchVideoPreview.Visibility = Visibility.Collapsed;
+            var (pw, ph, prevW, prevH) = StudioConstants.GetDimensionsForResolution(CurrentTargetResolution);
+            TxtVideoStats.Text = $"Target changed to {pw}×{ph} — click 'Convert & Build Previews' to generate {pw}×{ph} video + {prevW}×{prevH} previews.";
+        }
+        UpdateLiveVideoCropPreview();
+    }
+
+    private void UpdateResolutionUi()
+    {
+        if (BootPreviewCanvas == null || VideoPreviewCanvas == null) return;
+        string res = CurrentTargetResolution;
+        bool is1280 = res == StudioConstants.ResolutionStandard1280;
+        var (pw, ph, prevW, prevH) = StudioConstants.GetDimensionsForResolution(res);
+
+        BootPreviewCanvas.Width = prevW;
+        BootPreviewCanvas.Height = prevH;
+        VideoPreviewCanvas.Width = prevW;
+        VideoPreviewCanvas.Height = prevH;
+
+        ChkHasOnBoot.Content = $"Include Boot Image ({pw}×{ph} Static Splash)";
+        ChkHasPowerOff.Content = $"Include Goodbye / Start Video ({pw}×{ph} Silent H.264)";
+        CmbBootCoverItem.Content = $"Cover / Fill {pw}×{ph} (Recommended)";
+        CmbVideoCoverItem.Content = $"Cover / Fill {pw}×{ph}";
+
+        TxtBootPlaceholder.Text = is1280
+            ? "No Boot Image loaded (1280×720 16:9 Standard)"
+            : "No Boot Image loaded (1920×720 8:3 Widescreen)";
+        TxtVideoPlaceholder.Text = $"No Goodbye Video converted yet ({pw}×{ph} Silent H.264)";
+
+        if (_processedBootAssets == null)
+        {
+            TxtBootStats.Text = is1280
+                ? "Outputs hardware-JPU Baseline 4:4:4 1280×720 JPEG (≤ 450 KB) + 640×360 preview."
+                : "Outputs hardware-JPU Baseline 4:4:4 1920×720 + 1280×720 JPEGs (≤ 450 KB).";
+        }
+        if (_processedVideoAssets == null)
+        {
+            TxtVideoStats.Text = $"Converts any MP4/MOV/MKV/WEBM to silent {pw}×{ph} H.264 + {prevW}×{prevH} preview & poster.";
+        }
     }
 
     private async void MainWindow_Loaded(object sender, RoutedEventArgs e)
@@ -196,7 +259,6 @@ public partial class MainWindow : Window
         _processedBootAssets = null;
         ImgBootPreview.Source = null;
         TxtBootPlaceholder.Visibility = Visibility.Visible;
-        TxtBootStats.Text = "Outputs hardware-JPU Baseline 4:4:4 1920×720 + 1280×720 JPEGs (≤ 450 KB).";
 
         _goodbyeInputPath = null;
         _welcomeInputPath = null;
@@ -212,7 +274,7 @@ public partial class MainWindow : Window
         TxtGoodbyeSource.Text = "Source: (none)";
         TxtWelcomeSource.Text = "Welcome: (none)";
         TxtVideoPlaceholder.Visibility = Visibility.Visible;
-        TxtVideoStats.Text = "Converts any MP4/MOV/MKV/WEBM to silent 1920×720 H.264 + 960×360 GIF & poster.";
+        UpdateResolutionUi();
         TxtStatusBar.Text = "Started a new Boot Theme project.";
     }
 
@@ -251,13 +313,20 @@ public partial class MainWindow : Window
                 CmbCategory.SelectedItem = m.Category;
             }
 
+            string normRes = StudioConstants.NormalizeResolution(m.Resolution);
+            SelectResolutionInUi(normRes);
+            UpdateResolutionUi();
+
             ChkHasOnBoot.IsChecked = m.HasOnBoot;
             ChkHasPowerOff.IsChecked = m.HasPowerOff;
             ChkSeparateWelcome.IsChecked = m.HasWelcomeVideo;
 
-            if (m.HasOnBoot && loaded.Splash1920Bytes != null)
+            byte[]? loadedSplash = normRes == StudioConstants.ResolutionStandard1280
+                ? (loaded.Splash1280Bytes ?? loaded.Splash1920Bytes)
+                : (loaded.Splash1920Bytes ?? loaded.Splash1280Bytes);
+            if (m.HasOnBoot && loadedSplash != null)
             {
-                _rawBootSourceBitmap = MediaProcessorService.DecodeBitmapFromBytes(loaded.Splash1920Bytes);
+                _rawBootSourceBitmap = MediaProcessorService.DecodeBitmapFromBytes(loadedSplash);
                 RebuildBootImageAssets();
             }
 
@@ -272,9 +341,11 @@ public partial class MainWindow : Window
                 BitmapSource? posterBmp = posterBytes.Length > 0 ? MediaProcessorService.DecodeBitmapFromBytes(posterBytes) : null;
                 if (posterBmp != null && posterBytes.Length > 0 && loaded.PreviewPowerOffBytes != null)
                 {
-                    MediaProcessorService.InspectMp4File(_goodbyeInputPath, out _, out _, out int durMs, out _, out _, out _);
+                    var (pw, ph, _, _) = StudioConstants.GetDimensionsForResolution(normRes);
+                    MediaProcessorService.InspectMp4File(_goodbyeInputPath, out _, out _, out int durMs, out _, out _, out _, pw, ph);
                     _processedVideoAssets = new ProcessedVideoAssets
                     {
+                        TargetResolution = normRes,
                         GoodbyeMp4Path = _goodbyeInputPath,
                         WelcomeMp4Path = _welcomeInputPath,
                         PreviewGifOrMp4Bytes = loaded.PreviewPowerOffBytes,
@@ -381,20 +452,26 @@ public partial class MainWindow : Window
         if (_rawBootSourceBitmap == null || ImgBootPreview == null) return;
         try
         {
+            string res = CurrentTargetResolution;
+            bool is1280 = res == StudioConstants.ResolutionStandard1280;
+            var (_, _, prevW, prevH) = StudioConstants.GetDimensionsForResolution(res);
             var mode = CmbBootCropMode.SelectedIndex == 1 ? ImageCropMode.FitLetterbox : ImageCropMode.CoverFill;
             _processedBootAssets = MediaProcessorService.ProcessBootImage(
                 _rawBootSourceBitmap,
                 mode,
                 SldPanX.Value,
                 SldPanY.Value,
-                SldZoom.Value);
+                SldZoom.Value,
+                res);
 
             ImgBootPreview.Source = _processedBootAssets.PreviewBitmap;
             TxtBootPlaceholder.Visibility = Visibility.Collapsed;
-            TxtBootStats.Text =
-                $"Ready • 1920×720 JPU 4:4:4: {_processedBootAssets.Splash1920Jpg.Length / 1024.0:0.#} KB  |  " +
-                $"1280×720: {_processedBootAssets.Splash1280Jpg.Length / 1024.0:0.#} KB  |  " +
-                $"960×360 Preview: {_processedBootAssets.Preview960Jpg.Length / 1024.0:0.#} KB";
+            TxtBootStats.Text = is1280
+                ? $"Ready • 1280×720 JPU 4:4:4: {_processedBootAssets.Splash1280Jpg.Length / 1024.0:0.#} KB  |  " +
+                  $"{prevW}×{prevH} Preview: {_processedBootAssets.Preview960Jpg.Length / 1024.0:0.#} KB"
+                : $"Ready • 1920×720 JPU 4:4:4: {(_processedBootAssets.Splash1920Jpg?.Length ?? 0) / 1024.0:0.#} KB  |  " +
+                  $"1280×720: {_processedBootAssets.Splash1280Jpg.Length / 1024.0:0.#} KB  |  " +
+                  $"{prevW}×{prevH} Preview: {_processedBootAssets.Preview960Jpg.Length / 1024.0:0.#} KB";
         }
         catch (Exception ex)
         {
@@ -451,16 +528,17 @@ public partial class MainWindow : Window
 
         // Show live cropped still frame while adjusting pan/mode (stops looping old transcode so pan movement is visible!)
         StopMediaPreview();
+        var (_, _, prevW, prevH) = StudioConstants.GetDimensionsForResolution(CurrentTargetResolution);
         var mode = CmbVideoCropMode.SelectedIndex == 1 ? ImageCropMode.FitLetterbox : ImageCropMode.CoverFill;
-        var preview960 = MediaProcessorService.RenderCroppedOrFitted(
+        var previewFrame = MediaProcessorService.RenderCroppedOrFitted(
             frame,
-            960,
-            360,
+            prevW,
+            prevH,
             mode,
             SldVideoPanX.Value,
             SldVideoPanY.Value);
 
-        ImgVideoPoster.Source = preview960;
+        ImgVideoPoster.Source = previewFrame;
         TxtVideoPlaceholder.Visibility = Visibility.Collapsed;
         BadgeVideoMode.Visibility = Visibility.Visible;
         TxtVideoModeBadge.Text = (_previewingWelcomeVideo && _rawWelcomeSampleFrame != null)
@@ -519,6 +597,8 @@ public partial class MainWindow : Window
         double panX = SldVideoPanX.Value;
         double panY = SldVideoPanY.Value;
         string? welcomeIn = ChkSeparateWelcome.IsChecked == true ? _welcomeInputPath : null;
+        string targetRes = CurrentTargetResolution;
+        var (pw, ph, prevW, prevH) = StudioConstants.GetDimensionsForResolution(targetRes);
 
         StopMediaPreview();
         BtnConvertVideo.IsEnabled = false;
@@ -535,13 +615,14 @@ public partial class MainWindow : Window
                 mode,
                 panX,
                 panY,
-                prog);
+                prog,
+                targetResolution: targetRes);
 
             _previewingWelcomeVideo = false;
             ShowProcessedVideoInUi(_processedVideoAssets);
             TxtStatusBar.Text = _processedVideoAssets.HasWelcomePreview
-                ? "Converted Goodbye & Welcome videos + generated 960×360 previews & posters for both!"
-                : "Video conversion & preview generation complete!";
+                ? $"Converted {pw}×{ph} Goodbye & Welcome videos + generated {prevW}×{prevH} previews & posters for both!"
+                : $"Converted {pw}×{ph} video & generated {prevW}×{prevH} previews!";
         }
         catch (Exception ex)
         {
@@ -644,6 +725,9 @@ public partial class MainWindow : Window
             .Take(20)
             .ToList();
 
+        string targetRes = CurrentTargetResolution;
+        bool is1280 = targetRes == StudioConstants.ResolutionStandard1280;
+
         return new BootThemeManifest
         {
             FormatVersion = 1,
@@ -663,9 +747,9 @@ public partial class MainWindow : Window
             WelcomeDurationMs = (ChkHasPowerOff.IsChecked == true && ChkSeparateWelcome.IsChecked == true)
                                 ? _processedVideoAssets?.WelcomeDurationMs
                                 : null,
-            Resolution = "1920x720",
-            MinAppVersion = "1.0.0",
-            CompatibleVersions = ["1.0.0+"],
+            Resolution = targetRes,
+            MinAppVersion = is1280 ? "1.1.0" : "1.0.0",
+            CompatibleVersions = is1280 ? ["1.1.0+"] : ["1.0.0+"],
             Tags = tags
         };
     }
@@ -734,12 +818,14 @@ public partial class MainWindow : Window
                 && !string.IsNullOrWhiteSpace(_processedVideoAssets.WelcomeMp4Path)
                 && File.Exists(_processedVideoAssets.WelcomeMp4Path))
             {
-                TxtStatusBar.Text = "Generating 960×360 Welcome video preview & poster for store upload...";
+                var (_, _, prevW, prevH) = StudioConstants.GetDimensionsForResolution(manifest.Resolution);
+                TxtStatusBar.Text = $"Generating {prevW}×{prevH} Welcome video preview & poster for store upload...";
                 double posterPct = double.TryParse(TxtPosterPct.Text.Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out double pp)
                     ? Math.Clamp(pp / 100.0, 0.05, 0.95)
                     : 0.5;
                 var (wPosterJpg, wPosterBmp, wPrevBytes, wPrevExt, wDurMs) =
-                    await MediaProcessorService.BuildPreviewAndPosterForMp4Async(_processedVideoAssets.WelcomeMp4Path, _sessionWorkDir, posterPct);
+                    await MediaProcessorService.BuildPreviewAndPosterForMp4Async(
+                        _processedVideoAssets.WelcomeMp4Path, _sessionWorkDir, posterPct, targetResolution: manifest.Resolution);
                 _processedVideoAssets.WelcomePoster960Jpg = wPosterJpg;
                 _processedVideoAssets.WelcomePosterBitmap = wPosterBmp;
                 _processedVideoAssets.WelcomePreviewBytes = wPrevBytes;

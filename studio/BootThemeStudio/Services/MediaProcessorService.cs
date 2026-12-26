@@ -23,7 +23,8 @@ public enum ImageCropMode
 
 public sealed class ProcessedBootImageAssets
 {
-    public required byte[] Splash1920Jpg { get; init; }
+    public string TargetResolution { get; init; } = StudioConstants.ResolutionWide1920;
+    public byte[]? Splash1920Jpg { get; init; }
     public required byte[] Splash1280Jpg { get; init; }
     public required byte[] Preview960Jpg { get; init; }
     public required BitmapSource PreviewBitmap { get; init; }
@@ -31,6 +32,7 @@ public sealed class ProcessedBootImageAssets
 
 public sealed class ProcessedVideoAssets
 {
+    public string TargetResolution { get; init; } = StudioConstants.ResolutionWide1920;
     public required string GoodbyeMp4Path { get; init; }
     public string? WelcomeMp4Path { get; init; }
     public required byte[] PreviewGifOrMp4Bytes { get; init; }
@@ -206,21 +208,40 @@ public static class MediaProcessorService
         ImageCropMode mode,
         double panX,
         double panY,
-        double zoom)
+        double zoom,
+        string targetResolution = StudioConstants.ResolutionWide1920)
     {
-        BitmapSource bmp1920 = RenderCroppedOrFitted(source, 1920, 720, mode, panX, panY, zoom);
-        BitmapSource bmp1280 = RenderCroppedOrFitted(source, 1280, 720, mode, panX, panY, zoom);
-        BitmapSource bmp960 = RenderCroppedOrFitted(source, 960, 360, mode, panX, panY, zoom);
+        string normRes = StudioConstants.NormalizeResolution(targetResolution);
+        bool is1280 = normRes == StudioConstants.ResolutionStandard1280;
+        var (_, _, prevW, prevH) = StudioConstants.GetDimensionsForResolution(normRes);
 
-        byte[] splash1920 = BaselineJpeg444Encoder.EncodeJpuSafe(bmp1920, 440 * 1024);
+        BitmapSource bmp1280 = RenderCroppedOrFitted(source, 1280, 720, mode, panX, panY, zoom);
         byte[] splash1280 = BaselineJpeg444Encoder.EncodeJpuSafe(bmp1280, 440 * 1024);
-        byte[] preview960 = EncodePreviewJpeg(bmp960, 88);
+
+        BitmapSource bmpPrev = RenderCroppedOrFitted(source, prevW, prevH, mode, panX, panY, zoom);
+        byte[] previewJpg = EncodePreviewJpeg(bmpPrev, 88);
+
+        if (is1280)
+        {
+            return new ProcessedBootImageAssets
+            {
+                TargetResolution = normRes,
+                Splash1920Jpg = null,
+                Splash1280Jpg = splash1280,
+                Preview960Jpg = previewJpg,
+                PreviewBitmap = bmp1280
+            };
+        }
+
+        BitmapSource bmp1920 = RenderCroppedOrFitted(source, 1920, 720, mode, panX, panY, zoom);
+        byte[] splash1920 = BaselineJpeg444Encoder.EncodeJpuSafe(bmp1920, 440 * 1024);
 
         return new ProcessedBootImageAssets
         {
+            TargetResolution = normRes,
             Splash1920Jpg = splash1920,
             Splash1280Jpg = splash1280,
-            Preview960Jpg = preview960,
+            Preview960Jpg = previewJpg,
             PreviewBitmap = bmp1920
         };
     }
@@ -238,7 +259,7 @@ public static class MediaProcessorService
     }
 
     /// <summary>
-    /// Checks if an `.mp4` already meets the exact v1.1 car/server rules (`1920x720`, H.264 `avc1`,
+    /// Checks if an `.mp4` meets the exact car/server rules (`expectedW x expectedH`, H.264 `avc1`,
     /// ZERO `soun` audio tracks, `<= 35 MB`), and parses its `mvhd` duration in milliseconds.
     /// </summary>
     public static bool InspectMp4File(
@@ -248,7 +269,9 @@ public static class MediaProcessorService
         out int durationMs,
         out bool hasAvc1,
         out bool hasAudioTrack,
-        out string summaryError)
+        out string summaryError,
+        int expectedW = 1920,
+        int expectedH = 720)
     {
         width = 0;
         height = 0;
@@ -281,7 +304,7 @@ public static class MediaProcessorService
 
         if (!hasAvc1) summaryError = "Video codec is not H.264 (avc1).";
         else if (hasAudioTrack) summaryError = "MP4 contains an audio ('soun') track (must be silent).";
-        else if (width != 1920 || height != 720) summaryError = $"Dimensions are {width}x{height} (must be 1920x720).";
+        else if (width != expectedW || height != expectedH) summaryError = $"Dimensions are {width}x{height} (must be {expectedW}x{expectedH}).";
 
         return string.IsNullOrEmpty(summaryError);
     }
@@ -407,8 +430,9 @@ public static class MediaProcessorService
         ((ulong)ReadUInt32BE(b, off) << 32) | ReadUInt32BE(b, off + 4);
 
     /// <summary>
-    /// Converts any video into a silent `1920x720` H.264 `avc1` `.mp4` (`<= 35 MB`), optional separate Welcome video,
-    /// `960x360` animated `.gif` preview (`<= 10 MB`), and `960x360` static peak poster `.jpg` (`<= 2 MB`).
+    /// Converts any video into a silent `1920x720` or `1280x720` H.264 `avc1` `.mp4` (`<= 35 MB`),
+    /// optional separate Welcome video, compact preview (`960x360` or `640x360`, `<= 10 MB`),
+    /// and static peak poster `.jpg` (`960x360` or `640x360`, `<= 2 MB`).
     /// Uses `ffmpeg` when available on the system, or native Windows Media Foundation H.264 transcoding otherwise!
     /// </summary>
     public static async Task<ProcessedVideoAssets> ConvertVideosAsync(
@@ -422,12 +446,14 @@ public static class MediaProcessorService
         double panX = 0.0,
         double panY = 0.0,
         IProgress<string>? progress = null,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        string targetResolution = StudioConstants.ResolutionWide1920)
     {
         Directory.CreateDirectory(workDir);
-        string outGoodbye = Path.Combine(workDir, "goodbye_1920x720.mp4");
+        string normRes = StudioConstants.NormalizeResolution(targetResolution);
+        string outGoodbye = Path.Combine(workDir, $"goodbye_{normRes}.mp4");
         string? outWelcome = !string.IsNullOrWhiteSpace(welcomeInputPath)
-            ? Path.Combine(workDir, "welcome_1920x720.mp4")
+            ? Path.Combine(workDir, $"welcome_{normRes}.mp4")
             : null;
 
         string? ffmpeg = FindFfmpegExecutable();
@@ -440,6 +466,7 @@ public static class MediaProcessorService
                 outGoodbye,
                 outWelcome,
                 workDir,
+                normRes,
                 trimStartSec,
                 maxDurationSec,
                 posterAtPercent,
@@ -456,6 +483,7 @@ public static class MediaProcessorService
             welcomeInputPath,
             outGoodbye,
             outWelcome,
+            normRes,
             trimStartSec,
             maxDurationSec,
             posterAtPercent,
@@ -473,6 +501,7 @@ public static class MediaProcessorService
         string outGoodbye,
         string? outWelcome,
         string workDir,
+        string normRes,
         double trimStartSec,
         double maxDurationSec,
         double posterAtPercent,
@@ -482,22 +511,23 @@ public static class MediaProcessorService
         IProgress<string>? progress,
         CancellationToken ct)
     {
-        progress?.Report("Converting Goodbye video to 1920x720 silent H.264 (ffmpeg)...");
-        TranscodeSingleMp4Ffmpeg(ffmpeg, goodbyeSrc, outGoodbye, trimStartSec, maxDurationSec, cropMode, panX, panY, ct);
+        var (outW, outH, prevW, prevH) = StudioConstants.GetDimensionsForResolution(normRes);
+        progress?.Report($"Converting Goodbye video to {outW}x{outH} silent H.264 (ffmpeg)...");
+        TranscodeSingleMp4Ffmpeg(ffmpeg, goodbyeSrc, outGoodbye, outW, outH, trimStartSec, maxDurationSec, cropMode, panX, panY, ct);
 
         if (!string.IsNullOrWhiteSpace(welcomeSrc) && outWelcome != null)
         {
-            progress?.Report("Converting Welcome video to 1920x720 silent H.264 (ffmpeg)...");
-            TranscodeSingleMp4Ffmpeg(ffmpeg, welcomeSrc!, outWelcome, trimStartSec, maxDurationSec, cropMode, panX, panY, ct);
+            progress?.Report($"Converting Welcome video to {outW}x{outH} silent H.264 (ffmpeg)...");
+            TranscodeSingleMp4Ffmpeg(ffmpeg, welcomeSrc!, outWelcome, outW, outH, trimStartSec, maxDurationSec, cropMode, panX, panY, ct);
         }
 
-        if (!InspectMp4File(outGoodbye, out _, out _, out int durMs, out _, out _, out string mp4Err))
+        if (!InspectMp4File(outGoodbye, out _, out _, out int durMs, out _, out _, out string mp4Err, outW, outH))
             throw new InvalidOperationException("Converted Goodbye MP4 validation failed: " + mp4Err);
         if (durMs <= 0) durMs = 5000;
 
-        progress?.Report("Generating 960x360 Goodbye poster & compact H.264 preview...");
+        progress?.Report($"Generating {prevW}x{prevH} Goodbye poster & compact H.264 preview...");
         var (posterJpg, posterBmp, previewBytes, previewExt) = BuildPreviewAndPosterFfmpeg(
-            ffmpeg, outGoodbye, durMs, posterAtPercent, workDir, "goodbye", ct);
+            ffmpeg, outGoodbye, durMs, posterAtPercent, prevW, prevH, workDir, "goodbye", ct);
 
         byte[]? welcomePrevBytes = null;
         string? welcomePrevExt = null;
@@ -507,18 +537,19 @@ public static class MediaProcessorService
 
         if (!string.IsNullOrWhiteSpace(outWelcome) && File.Exists(outWelcome))
         {
-            if (!InspectMp4File(outWelcome, out _, out _, out int wDurMs, out _, out _, out string wErr))
+            if (!InspectMp4File(outWelcome, out _, out _, out int wDurMs, out _, out _, out string wErr, outW, outH))
                 throw new InvalidOperationException("Converted Welcome MP4 validation failed: " + wErr);
             if (wDurMs <= 0) wDurMs = 5000;
             welcomeDurMs = wDurMs;
 
-            progress?.Report("Generating 960x360 Welcome poster & compact H.264 preview...");
+            progress?.Report($"Generating {prevW}x{prevH} Welcome poster & compact H.264 preview...");
             (welcomePosterJpg, welcomePosterBmp, welcomePrevBytes, welcomePrevExt) = BuildPreviewAndPosterFfmpeg(
-                ffmpeg, outWelcome, wDurMs, posterAtPercent, workDir, "welcome", ct);
+                ffmpeg, outWelcome, wDurMs, posterAtPercent, prevW, prevH, workDir, "welcome", ct);
         }
 
         return new ProcessedVideoAssets
         {
+            TargetResolution = normRes,
             GoodbyeMp4Path = outGoodbye,
             WelcomeMp4Path = outWelcome,
             PreviewGifOrMp4Bytes = previewBytes,
@@ -540,6 +571,8 @@ public static class MediaProcessorService
         string mp4Path,
         int durMs,
         double posterAtPercent,
+        int prevW,
+        int prevH,
         string workDir,
         string tag,
         CancellationToken ct)
@@ -551,22 +584,22 @@ public static class MediaProcessorService
             "-ss", posterSec.ToString("0.###", CultureInfo.InvariantCulture),
             "-i", mp4Path,
             "-frames:v", "1",
-            "-vf", "scale=960:360:flags=lanczos",
+            "-vf", $"scale={prevW}:{prevH}:flags=lanczos",
             tmpPosterPng
         ], ct);
 
         if (!File.Exists(tmpPosterPng))
         {
-            RunProcessChecked(ffmpeg, ["-y", "-i", mp4Path, "-frames:v", "1", "-vf", "scale=960:360:flags=lanczos", tmpPosterPng], ct);
+            RunProcessChecked(ffmpeg, ["-y", "-i", mp4Path, "-frames:v", "1", "-vf", $"scale={prevW}:{prevH}:flags=lanczos", tmpPosterPng], ct);
         }
 
         BitmapSource posterBmp = LoadBitmapUnlocked(tmpPosterPng);
-        if (posterBmp.PixelWidth != 960 || posterBmp.PixelHeight != 360)
-            posterBmp = RenderCroppedOrFitted(posterBmp, 960, 360, ImageCropMode.CoverFill);
+        if (posterBmp.PixelWidth != prevW || posterBmp.PixelHeight != prevH)
+            posterBmp = RenderCroppedOrFitted(posterBmp, prevW, prevH, ImageCropMode.CoverFill);
         byte[] posterJpg = EncodePreviewJpeg(posterBmp, 88);
         try { File.Delete(tmpPosterPng); } catch { }
 
-        string tmpPrevMp4 = Path.Combine(workDir, $"_tmp_{tag}_preview_960x360.mp4");
+        string tmpPrevMp4 = Path.Combine(workDir, $"_tmp_{tag}_preview_{prevW}x{prevH}.mp4");
         byte[]? previewBytes = null;
         string previewExt = ".mp4";
 
@@ -577,7 +610,7 @@ public static class MediaProcessorService
                 "-t", "10",
                 "-i", mp4Path,
                 "-an", "-sn", "-dn",
-                "-vf", "scale=960:360:flags=lanczos,fps=24,format=yuv420p",
+                "-vf", $"scale={prevW}:{prevH}:flags=lanczos,fps=24,format=yuv420p",
                 "-c:v", "libx264",
                 "-profile:v", "baseline",
                 "-level:v", "3.1",
@@ -604,7 +637,7 @@ public static class MediaProcessorService
             string tmpGif = Path.Combine(workDir, $"_tmp_{tag}_preview.gif");
             RunProcessChecked(ffmpeg, [
                 "-y", "-t", "6", "-i", mp4Path,
-                "-vf", "fps=8,scale=960:360:flags=lanczos,split[s0][s1];[s0]palettegen=max_colors=96[p];[s1][p]paletteuse=dither=bayer:bayer_scale=5",
+                "-vf", $"fps=8,scale={prevW}:{prevH}:flags=lanczos,split[s0][s1];[s0]palettegen=max_colors=96[p];[s1][p]paletteuse=dither=bayer:bayer_scale=5",
                 "-loop", "0", tmpGif
             ], ct);
             previewBytes = File.ReadAllBytes(tmpGif);
@@ -616,39 +649,45 @@ public static class MediaProcessorService
     }
 
     /// <summary>
-    /// Generates a 960x360 preview (.mp4 or .gif) + 960x360 poster JPEG directly from an already-converted
-    /// 1920x720 MP4 (used e.g. when opening an existing .zip with poweroff/welcome_1920x720.mp4 and uploading).
+    /// Generates a preview (`960x360` or `640x360`, `.mp4` or `.gif`) + poster JPEG directly from an already-converted
+    /// MP4 (used e.g. when opening an existing `.zip` with a separate welcome video and uploading).
     /// </summary>
     public static Task<(byte[] PosterJpg, BitmapSource PosterBmp, byte[] PreviewBytes, string PreviewExt, int DurationMs)> BuildPreviewAndPosterForMp4Async(
         string mp4Path,
         string workDir,
         double posterAtPercent = 0.5,
-        CancellationToken ct = default)
+        CancellationToken ct = default,
+        string? targetResolution = null)
     {
         return Task.Run(() =>
         {
             Directory.CreateDirectory(workDir);
-            InspectMp4File(mp4Path, out _, out _, out int durMs, out _, out _, out _);
+            InspectMp4File(mp4Path, out int w, out int h, out int durMs, out _, out _, out _);
             if (durMs <= 0) durMs = 5000;
+
+            string inferredRes = !string.IsNullOrWhiteSpace(targetResolution)
+                ? StudioConstants.NormalizeResolution(targetResolution)
+                : (w == 1280 && h == 720 ? StudioConstants.ResolutionStandard1280 : StudioConstants.ResolutionWide1920);
+            var (_, _, prevW, prevH) = StudioConstants.GetDimensionsForResolution(inferredRes);
 
             string? ffmpeg = FindFfmpegExecutable();
             if (!string.IsNullOrWhiteSpace(ffmpeg))
             {
                 var (pJpg, pBmp, prevB, prevExt) = BuildPreviewAndPosterFfmpeg(
-                    ffmpeg!, mp4Path, durMs, posterAtPercent, workDir, "existing_" + Guid.NewGuid().ToString("N")[..5], ct);
+                    ffmpeg!, mp4Path, durMs, posterAtPercent, prevW, prevH, workDir, "existing_" + Guid.NewGuid().ToString("N")[..5], ct);
                 return (pJpg, pBmp, prevB, prevExt, durMs);
             }
 
             string tmpPrev = Path.Combine(workDir, $"_mf_existing_prev_{Guid.NewGuid():N}.mp4");
             try
             {
-                var (mfDur, frames960) = WindowsMediaFoundationTranscoder.TranscodeToSilentH264CustomSize(
-                    mp4Path, tmpPrev, outW: 960, outH: 360, fps: 24, bitrateBps: 1_200_000,
-                    0, 10.0, ImageCropMode.CoverFill, 0, 0, collectPreviewFrames: true, ct);
-                if (frames960.Count == 0)
+                var (mfDur, framesPrev) = WindowsMediaFoundationTranscoder.TranscodeToSilentH264CustomSize(
+                    mp4Path, tmpPrev, outW: prevW, outH: prevH, fps: 24, bitrateBps: prevW <= 640 ? 1_000_000u : 1_200_000u,
+                    0, 10.0, ImageCropMode.CoverFill, 0, 0, collectPreviewFrames: true, ct, previewW: prevW, previewH: prevH);
+                if (framesPrev.Count == 0)
                     throw new InvalidOperationException("No video frames could be decoded for preview.");
-                int idx = Math.Clamp((int)Math.Round((frames960.Count - 1) * Math.Clamp(posterAtPercent, 0.05, 0.95)), 0, frames960.Count - 1);
-                BitmapSource pBmp = frames960[idx];
+                int idx = Math.Clamp((int)Math.Round((framesPrev.Count - 1) * Math.Clamp(posterAtPercent, 0.05, 0.95)), 0, framesPrev.Count - 1);
+                BitmapSource pBmp = framesPrev[idx];
                 byte[] pJpg = EncodePreviewJpeg(pBmp, 88);
                 byte[] prevBytes = File.ReadAllBytes(tmpPrev);
                 return (pJpg, pBmp, prevBytes, ".mp4", Math.Max(500, mfDur > 0 ? mfDur : durMs));
@@ -700,6 +739,8 @@ public static class MediaProcessorService
         string ffmpeg,
         string srcPath,
         string dstPath,
+        int outW,
+        int outH,
         double trimStartSec,
         double maxDurationSec,
         ImageCropMode cropMode,
@@ -710,11 +751,11 @@ public static class MediaProcessorService
         panX = Math.Clamp(panX, -1.0, 1.0);
         panY = Math.Clamp(panY, -1.0, 1.0);
 
-        // Fast path: if source is already compliant 1920x720 silent H.264 avc1 <= 35 MB and no trim/pan requested, copy directly!
+        // Fast path: if source is already compliant silent H.264 avc1 at exact target dims <= 35 MB and no trim/pan requested, copy directly!
         if (trimStartSec <= 0.01
             && Math.Abs(panX) < 0.005
             && Math.Abs(panY) < 0.005
-            && InspectMp4File(srcPath, out _, out _, out int existingDurMs, out _, out _, out _)
+            && InspectMp4File(srcPath, out _, out _, out int existingDurMs, out _, out _, out _, outW, outH)
             && (maxDurationSec <= 0 || existingDurMs <= (maxDurationSec + 0.25) * 1000))
         {
             File.Copy(srcPath, dstPath, overwrite: true);
@@ -727,8 +768,12 @@ public static class MediaProcessorService
         string fy = ((panY + 1.0) * 0.5).ToString("0.####", CultureInfo.InvariantCulture);
 
         string vf = cropMode == ImageCropMode.CoverFill
-            ? $"scale=1920:720:force_original_aspect_ratio=increase:flags=lanczos,crop=1920:720:(in_w-1920)*{fx}:(in_h-720)*{fy},fps=30,format=yuv420p"
-            : "scale=1920:720:force_original_aspect_ratio=decrease:flags=lanczos,pad=1920:720:(ow-iw)/2:(oh-ih)/2:black,fps=30,format=yuv420p";
+            ? $"scale={outW}:{outH}:force_original_aspect_ratio=increase:flags=lanczos,crop={outW}:{outH}:(in_w-{outW})*{fx}:(in_h-{outH})*{fy},fps=30,format=yuv420p"
+            : $"scale={outW}:{outH}:force_original_aspect_ratio=decrease:flags=lanczos,pad={outW}:{outH}:(ow-iw)/2:(oh-ih)/2:black,fps=30,format=yuv420p";
+
+        // 1280x720 Standard-class Gen5W (tcc897x) prefers Main L4.0; 1920x720 Wide (tcc803x) supports High L4.1
+        string h264Profile = (outW <= 1280) ? "main" : "high";
+        string h264Level = (outW <= 1280) ? "4.0" : "4.1";
 
         foreach (int crf in new[] { 20, 24, 28 })
         {
@@ -749,8 +794,8 @@ public static class MediaProcessorService
                 "-an", "-sn", "-dn",
                 "-vf", vf,
                 "-c:v", "libx264",
-                "-profile:v", "high",
-                "-level:v", "4.1",
+                "-profile:v", h264Profile,
+                "-level:v", h264Level,
                 "-pix_fmt", "yuv420p",
                 "-crf", crf.ToString(CultureInfo.InvariantCulture),
                 "-movflags", "+faststart",
@@ -795,6 +840,7 @@ public static class MediaProcessorService
         string? welcomeSrc,
         string outGoodbye,
         string? outWelcome,
+        string normRes,
         double trimStartSec,
         double maxDurationSec,
         double posterAtPercent,
@@ -804,9 +850,14 @@ public static class MediaProcessorService
         IProgress<string>? progress,
         CancellationToken ct)
     {
-        progress?.Report("Converting Goodbye video via Windows Media Foundation H.264...");
-        var (durMs, sampledFrames960) = WindowsMediaFoundationTranscoder.TranscodeToSilent1920x720H264(
-            goodbyeSrc, outGoodbye, trimStartSec, maxDurationSec, cropMode, panX, panY, collectPreviewFrames: true, ct);
+        var (outW, outH, prevW, prevH) = StudioConstants.GetDimensionsForResolution(normRes);
+        uint mainBitrate = outW <= 1280 ? 6_000_000u : 8_000_000u;
+        uint prevBitrate = prevW <= 640 ? 1_000_000u : 1_200_000u;
+
+        progress?.Report($"Converting Goodbye video to {outW}x{outH} via Windows Media Foundation H.264...");
+        var (durMs, sampledFramesPrev) = WindowsMediaFoundationTranscoder.TranscodeToSilentH264CustomSize(
+            goodbyeSrc, outGoodbye, outW, outH, 30, mainBitrate,
+            trimStartSec, maxDurationSec, cropMode, panX, panY, collectPreviewFrames: true, ct, previewW: prevW, previewH: prevH);
 
         byte[]? welcomePrevBytes = null;
         string? welcomePrevExt = null;
@@ -816,29 +867,30 @@ public static class MediaProcessorService
 
         if (!string.IsNullOrWhiteSpace(welcomeSrc) && outWelcome != null)
         {
-            progress?.Report("Converting Welcome video via Windows Media Foundation H.264...");
-            var (wDur, wSampled960) = WindowsMediaFoundationTranscoder.TranscodeToSilent1920x720H264(
-                welcomeSrc!, outWelcome, trimStartSec, maxDurationSec, cropMode, panX, panY, collectPreviewFrames: true, ct);
+            progress?.Report($"Converting Welcome video to {outW}x{outH} via Windows Media Foundation H.264...");
+            var (wDur, wSampledPrev) = WindowsMediaFoundationTranscoder.TranscodeToSilentH264CustomSize(
+                welcomeSrc!, outWelcome, outW, outH, 30, mainBitrate,
+                trimStartSec, maxDurationSec, cropMode, panX, panY, collectPreviewFrames: true, ct, previewW: prevW, previewH: prevH);
             welcomeDurMs = Math.Max(500, wDur);
-            if (wSampled960.Count > 0)
+            if (wSampledPrev.Count > 0)
             {
-                int wIdx = Math.Clamp((int)Math.Round((wSampled960.Count - 1) * Math.Clamp(posterAtPercent, 0.05, 0.95)), 0, wSampled960.Count - 1);
-                welcomePosterBmp = wSampled960[wIdx];
+                int wIdx = Math.Clamp((int)Math.Round((wSampledPrev.Count - 1) * Math.Clamp(posterAtPercent, 0.05, 0.95)), 0, wSampledPrev.Count - 1);
+                welcomePosterBmp = wSampledPrev[wIdx];
                 welcomePosterJpg = EncodePreviewJpeg(welcomePosterBmp, 88);
 
-                progress?.Report("Encoding compact 960x360 Welcome H.264 preview...");
-                string tmpWelPrev = Path.Combine(Path.GetDirectoryName(outWelcome) ?? Path.GetTempPath(), "_mf_welcome_preview_960x360.mp4");
+                progress?.Report($"Encoding compact {prevW}x{prevH} Welcome H.264 preview...");
+                string tmpWelPrev = Path.Combine(Path.GetDirectoryName(outWelcome) ?? Path.GetTempPath(), $"_mf_welcome_preview_{prevW}x{prevH}.mp4");
                 try
                 {
                     WindowsMediaFoundationTranscoder.TranscodeToSilentH264CustomSize(
-                        welcomeSrc!, tmpWelPrev, outW: 960, outH: 360, fps: 24, bitrateBps: 1_200_000,
-                        trimStartSec, Math.Min(maxDurationSec > 0 ? maxDurationSec : 10.0, 10.0), cropMode, panX, panY, collectPreviewFrames: false, ct);
+                        welcomeSrc!, tmpWelPrev, outW: prevW, outH: prevH, fps: 24, bitrateBps: prevBitrate,
+                        trimStartSec, Math.Min(maxDurationSec > 0 ? maxDurationSec : 10.0, 10.0), cropMode, panX, panY, collectPreviewFrames: false, ct, previewW: prevW, previewH: prevH);
                     welcomePrevBytes = File.ReadAllBytes(tmpWelPrev);
                     welcomePrevExt = ".mp4";
                 }
                 catch
                 {
-                    welcomePrevBytes = BuildLoopingGifWithNetscapeExt(wSampled960, delayCentiseconds: 10);
+                    welcomePrevBytes = BuildLoopingGifWithNetscapeExt(wSampledPrev, delayCentiseconds: 10);
                     welcomePrevExt = ".gif";
                 }
                 finally
@@ -848,27 +900,27 @@ public static class MediaProcessorService
             }
         }
 
-        if (sampledFrames960.Count == 0)
+        if (sampledFramesPrev.Count == 0)
             throw new InvalidOperationException("No video frames could be decoded from the input file.");
 
-        int posterIdx = Math.Clamp((int)Math.Round((sampledFrames960.Count - 1) * Math.Clamp(posterAtPercent, 0.05, 0.95)), 0, sampledFrames960.Count - 1);
-        BitmapSource posterBmp = sampledFrames960[posterIdx];
+        int posterIdx = Math.Clamp((int)Math.Round((sampledFramesPrev.Count - 1) * Math.Clamp(posterAtPercent, 0.05, 0.95)), 0, sampledFramesPrev.Count - 1);
+        BitmapSource posterBmp = sampledFramesPrev[posterIdx];
         byte[] posterJpg = EncodePreviewJpeg(posterBmp, 88);
 
-        progress?.Report("Encoding compact 960x360 Goodbye H.264 preview...");
-        string tmpPrevMp4 = Path.Combine(Path.GetDirectoryName(outGoodbye) ?? Path.GetTempPath(), "_mf_preview_960x360.mp4");
+        progress?.Report($"Encoding compact {prevW}x{prevH} Goodbye H.264 preview...");
+        string tmpPrevMp4 = Path.Combine(Path.GetDirectoryName(outGoodbye) ?? Path.GetTempPath(), $"_mf_preview_{prevW}x{prevH}.mp4");
         byte[] prevBytes;
         string prevExt = ".mp4";
         try
         {
             WindowsMediaFoundationTranscoder.TranscodeToSilentH264CustomSize(
-                goodbyeSrc, tmpPrevMp4, outW: 960, outH: 360, fps: 24, bitrateBps: 1_200_000,
-                trimStartSec, Math.Min(maxDurationSec > 0 ? maxDurationSec : 10.0, 10.0), cropMode, panX, panY, collectPreviewFrames: false, ct);
+                goodbyeSrc, tmpPrevMp4, outW: prevW, outH: prevH, fps: 24, bitrateBps: prevBitrate,
+                trimStartSec, Math.Min(maxDurationSec > 0 ? maxDurationSec : 10.0, 10.0), cropMode, panX, panY, collectPreviewFrames: false, ct, previewW: prevW, previewH: prevH);
             prevBytes = File.ReadAllBytes(tmpPrevMp4);
         }
         catch
         {
-            prevBytes = BuildLoopingGifWithNetscapeExt(sampledFrames960, delayCentiseconds: 10);
+            prevBytes = BuildLoopingGifWithNetscapeExt(sampledFramesPrev, delayCentiseconds: 10);
             prevExt = ".gif";
         }
         finally
@@ -878,6 +930,7 @@ public static class MediaProcessorService
 
         return new ProcessedVideoAssets
         {
+            TargetResolution = normRes,
             GoodbyeMp4Path = outGoodbye,
             WelcomeMp4Path = outWelcome,
             PreviewGifOrMp4Bytes = prevBytes,
@@ -998,7 +1051,9 @@ internal static class WindowsMediaFoundationTranscoder
         double panX,
         double panY,
         bool collectPreviewFrames,
-        CancellationToken ct)
+        CancellationToken ct,
+        int previewW = 960,
+        int previewH = 360)
     {
         CheckHr(MFStartup(MF_VERSION, 0), "MFStartup");
         IntPtr readerAttr = IntPtr.Zero;
@@ -1137,7 +1192,7 @@ internal static class WindowsMediaFoundationTranscoder
 
                     if (collectPreviewFrames && outFrameIdx % 3 == 0 && sampled.Count < 80)
                     {
-                        sampled.Add(MediaProcessorService.RenderCroppedOrFitted(srcBmp, 960, 360, cropMode, panX, panY));
+                        sampled.Add(MediaProcessorService.RenderCroppedOrFitted(srcBmp, previewW, previewH, cropMode, panX, panY));
                     }
 
                     // Media Foundation RGB32 uncompressed video uses bottom-up scanlines by default unless negative stride;

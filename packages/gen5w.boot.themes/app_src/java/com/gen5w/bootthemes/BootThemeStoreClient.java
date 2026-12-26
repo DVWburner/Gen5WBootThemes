@@ -56,9 +56,9 @@ public final class BootThemeStoreClient {
         this.enforceHttps = !isLoopbackHttp(clean);
     }
 
-    public BootThemeItem.CatalogResult fetchCatalog(String sort, String category, String partFilter, String query) {
+    public BootThemeItem.CatalogResult fetchCatalog(String sort, String category, String partFilter, String resolutionFilter, String query) {
         try {
-            String qs = buildQueryString(sort, category, partFilter, query);
+            String qs = buildQueryString(sort, category, partFilter, resolutionFilter, query);
             HttpURLConnection conn = openConnectionWithRedirects(baseUrl + "/api/v1/boot-themes" + qs);
             int code = conn.getResponseCode();
             if (code < 200 || code >= 300) {
@@ -139,6 +139,7 @@ public final class BootThemeStoreClient {
         it.hasPowerOff = o.optBoolean("hasPowerOff", false);
         it.hasWelcomeVideo = o.optBoolean("hasWelcomeVideo", false);
         it.powerOffDurationMs = o.optInt("powerOffDurationMs", 0);
+        it.welcomeDurationMs = o.optInt("welcomeDurationMs", 0);
         it.resolution = o.optString("resolution", "1920x720").trim();
 
         it.onBootPreviewUrl = resolveStoreUrl(optCleanString(o, "onBootPreviewUrl"));
@@ -147,6 +148,10 @@ public final class BootThemeStoreClient {
         it.powerOffPreviewType = optCleanString(o, "powerOffPreviewType");
         it.powerOffPosterUrl = resolveStoreUrl(optCleanString(o, "powerOffPosterUrl"));
         it.powerOffPosterType = optCleanString(o, "powerOffPosterType");
+        it.welcomePreviewUrl = resolveStoreUrl(optCleanString(o, "welcomePreviewUrl"));
+        it.welcomePreviewType = optCleanString(o, "welcomePreviewType");
+        it.welcomePosterUrl = resolveStoreUrl(optCleanString(o, "welcomePosterUrl"));
+        it.welcomePosterType = optCleanString(o, "welcomePosterType");
         it.downloadUrl = resolveStoreUrl(optCleanString(o, "downloadUrl"));
 
         it.fileSizeBytes = o.optLong("fileSizeBytes", 0L);
@@ -262,7 +267,7 @@ public final class BootThemeStoreClient {
         }
     }
 
-    private String buildQueryString(String sort, String category, String partFilter, String query) throws Exception {
+    private String buildQueryString(String sort, String category, String partFilter, String resolutionFilter, String query) throws Exception {
         StringBuilder sb = new StringBuilder();
         sb.append("?sort=").append(URLEncoder.encode(
                 (sort != null && !sort.trim().isEmpty()) ? sort.trim() : "newest", "UTF-8"));
@@ -273,6 +278,9 @@ public final class BootThemeStoreClient {
         }
         if (partFilter != null && !partFilter.trim().isEmpty() && !"all".equalsIgnoreCase(partFilter.trim())) {
             sb.append("&part=").append(URLEncoder.encode(partFilter.trim(), "UTF-8"));
+        }
+        if (resolutionFilter != null && !resolutionFilter.trim().isEmpty()) {
+            sb.append("&resolution=").append(URLEncoder.encode(resolutionFilter.trim(), "UTF-8"));
         }
         if (query != null && !query.trim().isEmpty()) {
             sb.append("&q=").append(URLEncoder.encode(query.trim(), "UTF-8"));
@@ -303,7 +311,7 @@ public final class BootThemeStoreClient {
             conn.setInstanceFollowRedirects(false);
             conn.setConnectTimeout(CONNECT_TIMEOUT_MS);
             conn.setReadTimeout(READ_TIMEOUT_MS);
-            conn.setRequestProperty("User-Agent", "Gen5WBootThemes/1.0.0 (Android 4.4.2; Gen5W)");
+            conn.setRequestProperty("User-Agent", "Gen5WBootThemes/1.1.0 (Android 4.4.2; Gen5W)");
             conn.setRequestProperty("Accept", "application/json, image/*, video/mp4, application/zip, */*");
 
             int code = conn.getResponseCode();

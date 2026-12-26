@@ -7,7 +7,9 @@ namespace BootThemeStudio.Models;
 
 public static class StudioConstants
 {
-    public const string StudioVersion = "1.0.1";
+    public const string StudioVersion = "1.1.0";
+    public const string ResolutionWide1920 = "1920x720";
+    public const string ResolutionStandard1280 = "1280x720";
     public const string DefaultStoreUrl = "https://market.ioniqthemes.com/";
     public const long MaxTotalZipBytes = 60L * 1024L * 1024L;
     public const long MaxSingleEntryBytes = 40L * 1024L * 1024L;
@@ -17,6 +19,24 @@ public static class StudioConstants
     public const long MaxJpuSafeBytes = 450L * 1024L;
     public const long MaxStaticPreviewBytes = 2L * 1024L * 1024L;
     public const int MaxNonOsFiles = 20;
+
+    public static string NormalizeResolution(string? resolution) =>
+        string.Equals(resolution?.Trim(), ResolutionStandard1280, StringComparison.OrdinalIgnoreCase)
+            ? ResolutionStandard1280
+            : ResolutionWide1920;
+
+    public static bool IsSupportedResolution(string? resolution)
+    {
+        if (string.IsNullOrWhiteSpace(resolution)) return true;
+        string r = resolution.Trim();
+        return string.Equals(r, ResolutionWide1920, StringComparison.OrdinalIgnoreCase)
+               || string.Equals(r, ResolutionStandard1280, StringComparison.OrdinalIgnoreCase);
+    }
+
+    public static (int PayloadW, int PayloadH, int PreviewW, int PreviewH) GetDimensionsForResolution(string? resolution) =>
+        NormalizeResolution(resolution) == ResolutionStandard1280
+            ? (1280, 720, 640, 360)
+            : (1920, 720, 960, 360);
 
     public static readonly string[] DefaultCategories =
     [
@@ -227,8 +247,11 @@ public sealed class StoreBootThemeListing
     }
 
     [JsonIgnore]
+    public string NormalizedResolution => StudioConstants.NormalizeResolution(Resolution);
+
+    [JsonIgnore]
     public string FriendlyMetaLine =>
-        $"by {Author}  •  v{Version} (r{Revision})  •  {Category}"
+        $"by {Author}  •  {NormalizedResolution}  •  v{Version} (r{Revision})  •  {Category}"
         + (Downloads is int d ? $"  •  {d} downloads" : "")
         + (!string.IsNullOrEmpty(FriendlySizeLabel) ? $"  •  {FriendlySizeLabel}" : "");
 

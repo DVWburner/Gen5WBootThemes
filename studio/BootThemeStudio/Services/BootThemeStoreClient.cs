@@ -220,7 +220,7 @@ public static class BootThemeStoreClient
         Uri root = NormalizeAndValidateBaseUri(baseUrl);
         try
         {
-            var catRes = await FetchCatalogAsync(baseUrl, "newest", null, "all", null, null, ct).ConfigureAwait(false);
+            var catRes = await FetchCatalogAsync(baseUrl, "newest", null, "all", null, null, null, ct).ConfigureAwait(false);
             if (catRes.Categories.Count > 0) return catRes.Categories;
         }
         catch
@@ -256,12 +256,13 @@ public static class BootThemeStoreClient
         string sort = "newest",
         string? category = null,
         string part = "all",
+        string? resolution = null,
         string? searchQuery = null,
         string? bearerToken = null,
         CancellationToken ct = default)
     {
         Uri root = NormalizeAndValidateBaseUri(baseUrl);
-        string qs = BuildQueryString(sort, category, part, searchQuery);
+        string qs = BuildQueryString(sort, category, part, resolution, searchQuery);
         Uri endpoint = new Uri(root, "api/v1/boot-themes" + qs);
 
         using var req = CreateJsonRequest(HttpMethod.Get, endpoint.ToString(), bearerToken);
@@ -462,7 +463,7 @@ public static class BootThemeStoreClient
         }
     }
 
-    private static string BuildQueryString(string? sort, string? category, string? part, string? searchQuery)
+    private static string BuildQueryString(string? sort, string? category, string? part, string? resolution, string? searchQuery)
     {
         var qs = new List<string>
         {
@@ -477,6 +478,10 @@ public static class BootThemeStoreClient
         if (!string.IsNullOrWhiteSpace(part) && !part.Equals("all", StringComparison.OrdinalIgnoreCase))
         {
             qs.Add("part=" + Uri.EscapeDataString(part.Trim().ToLowerInvariant()));
+        }
+        if (!string.IsNullOrWhiteSpace(resolution) && !resolution.Equals("all", StringComparison.OrdinalIgnoreCase))
+        {
+            qs.Add("resolution=" + Uri.EscapeDataString(resolution.Trim().ToLowerInvariant()));
         }
         if (!string.IsNullOrWhiteSpace(searchQuery))
         {

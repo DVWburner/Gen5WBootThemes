@@ -21,6 +21,7 @@ public final class BootThemeItem {
     public boolean hasPowerOff = false;
     public boolean hasWelcomeVideo = false;
     public int powerOffDurationMs = 0;
+    public int welcomeDurationMs = 0;
     public String resolution = "1920x720";
 
     // Store URLs & download info
@@ -30,6 +31,10 @@ public final class BootThemeItem {
     public String powerOffPreviewType = "";
     public String powerOffPosterUrl = "";
     public String powerOffPosterType = "";
+    public String welcomePreviewUrl = "";
+    public String welcomePreviewType = "";
+    public String welcomePosterUrl = "";
+    public String welcomePosterType = "";
     public String downloadUrl = "";
     public long fileSizeBytes = 0L;
     public String sha256 = "";
@@ -45,6 +50,28 @@ public final class BootThemeItem {
     public File localSplash1280;
     public File localGoodbyeMp4;
     public File localWelcomeMp4;
+    public File localGoodbye1280Mp4;
+    public File localWelcome1280Mp4;
+
+    public File resolveBestGoodbyeMp4(boolean prefer1280) {
+        if (prefer1280 && localGoodbye1280Mp4 != null && localGoodbye1280Mp4.isFile()) {
+            return localGoodbye1280Mp4;
+        }
+        if (localGoodbyeMp4 != null && localGoodbyeMp4.isFile()) {
+            return localGoodbyeMp4;
+        }
+        return localGoodbye1280Mp4;
+    }
+
+    public File resolveBestWelcomeMp4(boolean prefer1280) {
+        if (prefer1280 && localWelcome1280Mp4 != null && localWelcome1280Mp4.isFile()) {
+            return localWelcome1280Mp4;
+        }
+        if (localWelcomeMp4 != null && localWelcomeMp4.isFile()) {
+            return localWelcomeMp4;
+        }
+        return localWelcome1280Mp4;
+    }
 
     public String getPartsBadge() {
         if (hasOnBoot && hasPowerOff) {

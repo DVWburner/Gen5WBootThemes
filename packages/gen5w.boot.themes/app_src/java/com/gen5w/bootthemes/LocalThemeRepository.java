@@ -104,6 +104,7 @@ public final class LocalThemeRepository {
         it.category = o.optString("category", "Other").trim();
         it.description = o.optString("description", "").trim();
         it.powerOffDurationMs = o.optInt("powerOffDurationMs", 0);
+        it.welcomeDurationMs = o.optInt("welcomeDurationMs", 0);
         it.resolution = o.optString("resolution", "1920x720").trim();
         it.localDir = dir;
 
@@ -119,12 +120,18 @@ public final class LocalThemeRepository {
         it.localWelcomeMp4 = findFirstExisting(new File(dir, "poweroff"), new String[] {
             "welcome_1920x720.mp4"
         });
+        it.localGoodbye1280Mp4 = findFirstExisting(new File(dir, "poweroff"), new String[] {
+            "goodbye_1280x720.mp4"
+        });
+        it.localWelcome1280Mp4 = findFirstExisting(new File(dir, "poweroff"), new String[] {
+            "welcome_1280x720.mp4"
+        });
 
         it.localOnBootPreview = findFirstExisting(dir, new String[] {
             "preview_onboot.jpg", "preview_onboot.jpeg", "preview_onboot.png"
         });
         if (it.localOnBootPreview == null) {
-            it.localOnBootPreview = it.localSplash1920;
+            it.localOnBootPreview = it.localSplash1920 != null ? it.localSplash1920 : it.localSplash1280;
         }
         it.localPowerOffPreview = findFirstExisting(dir, new String[] {
             "preview_poweroff.gif", "preview_poweroff.mp4"
@@ -133,9 +140,12 @@ public final class LocalThemeRepository {
             "preview_poweroff_poster.jpg", "preview_poweroff_poster.jpeg", "preview_poweroff_poster.png"
         });
 
-        it.hasOnBoot = (it.localSplash1920 != null && it.localSplash1920.isFile());
-        it.hasPowerOff = (it.localGoodbyeMp4 != null && it.localGoodbyeMp4.isFile());
-        it.hasWelcomeVideo = (it.localWelcomeMp4 != null && it.localWelcomeMp4.isFile());
+        it.hasOnBoot = (it.localSplash1920 != null && it.localSplash1920.isFile())
+                || (it.localSplash1280 != null && it.localSplash1280.isFile());
+        it.hasPowerOff = (it.localGoodbyeMp4 != null && it.localGoodbyeMp4.isFile())
+                || (it.localGoodbye1280Mp4 != null && it.localGoodbye1280Mp4.isFile());
+        it.hasWelcomeVideo = (it.localWelcomeMp4 != null && it.localWelcomeMp4.isFile())
+                || (it.localWelcome1280Mp4 != null && it.localWelcome1280Mp4.isFile());
 
         long totalBytes = 0L;
         totalBytes += sumDirBytes(dir);
@@ -284,6 +294,7 @@ public final class LocalThemeRepository {
         if (lower.equals("onboot/splash_1920x720.jpg") || lower.equals("onboot/splash_1920x720.jpeg") || lower.equals("onboot/splash_1920x720.png")) return true;
         if (lower.equals("onboot/splash_1280x720.jpg") || lower.equals("onboot/splash_1280x720.jpeg") || lower.equals("onboot/splash_1280x720.png")) return true;
         if (lower.equals("poweroff/goodbye_1920x720.mp4") || lower.equals("poweroff/welcome_1920x720.mp4")) return true;
+        if (lower.equals("poweroff/goodbye_1280x720.mp4") || lower.equals("poweroff/welcome_1280x720.mp4")) return true;
         return false;
     }
 

@@ -77,6 +77,12 @@
                         <TextBlock Text="Store Category *" Foreground="{StaticResource TextSecondaryBrush}" FontSize="12" Margin="0,0,0,3" />
                         <ComboBox x:Name="CmbCategory" Margin="0,0,0,10" Height="30" />
 
+                        <TextBlock Text="Target Display Resolution *" Foreground="{StaticResource TextSecondaryBrush}" FontSize="12" Margin="0,0,0,3" />
+                        <ComboBox x:Name="CmbResolution" Margin="0,0,0,10" Height="30" SelectionChanged="CmbResolution_SelectionChanged">
+                            <ComboBoxItem Content="1920×720 — Wide Gen5W (8:3)" Tag="1920x720" IsSelected="True" />
+                            <ComboBoxItem Content="1280×720 — Standard Gen5W (16:9)" Tag="1280x720" />
+                        </ComboBox>
+
                         <TextBlock Text="Tags (comma-separated, optional)" Foreground="{StaticResource TextSecondaryBrush}" FontSize="12" Margin="0,0,0,3" />
                         <TextBox x:Name="TxtTags" Text="ioniq, gen5w" Margin="0,0,0,10" />
 
@@ -119,7 +125,7 @@
                         <Border Grid.Column="0" Background="Black" BorderBrush="{StaticResource BorderSubtleBrush}" BorderThickness="1" CornerRadius="6" Margin="0,0,14,0">
                             <Grid>
                                 <Viewbox Stretch="Uniform">
-                                    <Border Width="960" Height="360" Background="Black">
+                                    <Border x:Name="BootPreviewCanvas" Width="960" Height="360" Background="Black">
                                         <Image x:Name="ImgBootPreview" Stretch="Fill" />
                                     </Border>
                                 </Viewbox>
@@ -137,7 +143,7 @@
 
                             <TextBlock Text="Framing Mode" Foreground="{StaticResource TextSecondaryBrush}" FontSize="12" Margin="0,0,0,3" />
                             <ComboBox x:Name="CmbBootCropMode" SelectionChanged="BootCropControl_Changed" Margin="0,0,0,8">
-                                <ComboBoxItem Content="Cover / Fill 1920×720 (Recommended)" IsSelected="True" />
+                                <ComboBoxItem x:Name="CmbBootCoverItem" Content="Cover / Fill 1920×720 (Recommended)" IsSelected="True" />
                                 <ComboBoxItem Content="Fit / Letterbox on Black" />
                             </ComboBox>
 
@@ -182,7 +188,7 @@
                         <Border Grid.Column="0" Background="Black" BorderBrush="{StaticResource BorderSubtleBrush}" BorderThickness="1" CornerRadius="6" Margin="0,0,14,0">
                             <Grid>
                                 <Viewbox Stretch="Uniform">
-                                    <Border Width="960" Height="360" Background="Black">
+                                    <Border x:Name="VideoPreviewCanvas" Width="960" Height="360" Background="Black">
                                         <Grid>
                                             <Image x:Name="ImgVideoPoster" Stretch="Fill" />
                                             <MediaElement x:Name="MediaPreview" LoadedBehavior="Manual" UnloadedBehavior="Stop"
@@ -222,7 +228,7 @@
                                 <StackPanel Grid.Column="0" Margin="0,0,6,0">
                                     <TextBlock Text="Framing Mode" Foreground="{StaticResource TextSecondaryBrush}" FontSize="11.5" Margin="0,0,0,2" />
                                     <ComboBox x:Name="CmbVideoCropMode" SelectionChanged="VideoCropControl_Changed">
-                                        <ComboBoxItem Content="Cover / Fill 1920×720" IsSelected="True" />
+                                        <ComboBoxItem x:Name="CmbVideoCoverItem" Content="Cover / Fill 1920×720" IsSelected="True" />
                                         <ComboBoxItem Content="Fit / Letterbox on Black" />
                                     </ComboBox>
                                 </StackPanel>

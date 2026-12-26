@@ -14,7 +14,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 PKG_ID = "gen5w.boot.themes"
-PKG_VER = "1.0.1"
+PKG_VER = "1.1.0"
 PKG_DIR = ROOT / "packages" / PKG_ID
 APP_SRC = PKG_DIR / "app_src"
 BUILD_APK_DIR = ROOT / "build" / "bootthemes_apk"
@@ -88,6 +88,10 @@ def validate_nemesis_data(path: Path) -> bytes:
             v = line.split("=", 1)[1].strip().strip('"')
             if len(v) > 256:
                 raise ValueError(f"detailed-desc too long ({len(v)} > 256): {v}")
+        elif line.startswith("changelog="):
+            v = line.split("=", 1)[1].strip().strip('"')
+            if len(v) > 64:
+                raise ValueError(f"changelog too long ({len(v)} > 64): {v}")
     path.write_bytes(raw)
     return raw
 
@@ -188,6 +192,8 @@ def main() -> int:
     post_bytes = validate_sh_file(PKG_DIR / "scripts" / "post.sh")
     preun_bytes = validate_sh_file(PKG_DIR / "scripts" / "preun.sh")
     svc_bytes = validate_sh_file(PKG_DIR / "svc" / "bootthemes-helper.sh")
+    lp_bytes = validate_sh_file(PKG_DIR / "svc" / "lp-welcome.sh")
+    icon_bytes = (APP_SRC / "res" / "mipmap-xhdpi" / "ic_launcher.png").read_bytes()
 
     apk_path = build_apk()
     apk_bytes = apk_path.read_bytes()
@@ -198,15 +204,17 @@ def main() -> int:
 
     with zipfile.ZipFile(pkg_zip_path, "w") as zf:
         write_zip_entry(zf, "NEMESIS.data", nem_bytes, executable=False)
+        write_zip_entry(zf, "icon.png", icon_bytes, executable=False)
         write_zip_entry(zf, "app/BootThemes.apk", apk_bytes, executable=False)
         write_zip_entry(zf, "scripts/pre.sh", pre_bytes, executable=True)
         write_zip_entry(zf, "scripts/post.sh", post_bytes, executable=True)
         write_zip_entry(zf, "scripts/preun.sh", preun_bytes, executable=True)
         write_zip_entry(zf, "svc/bootthemes-helper.sh", svc_bytes, executable=True)
+        write_zip_entry(zf, "svc/lp-welcome.sh", lp_bytes, executable=True)
 
     with zipfile.ZipFile(pkg_zip_path, "r") as zf:
         assert zf.testzip() is None
-        for sc in ("scripts/pre.sh", "scripts/post.sh", "scripts/preun.sh", "svc/bootthemes-helper.sh"):
+        for sc in ("scripts/pre.sh", "scripts/post.sh", "scripts/preun.sh", "svc/bootthemes-helper.sh", "svc/lp-welcome.sh"):
             assert ((zf.getinfo(sc).external_attr >> 16) & 0o777) == 0o755
 
     # Also build standalone USB installer zip for embedding inside the .NET 10 BootThemeStudio app!

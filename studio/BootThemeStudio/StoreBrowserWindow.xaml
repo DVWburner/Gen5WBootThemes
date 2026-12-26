@@ -15,9 +15,10 @@
 
         <Grid Grid.Row="0" Margin="0,0,0,12">
             <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="130" />
-                <ColumnDefinition Width="170" />
-                <ColumnDefinition Width="150" />
+                <ColumnDefinition Width="120" />
+                <ColumnDefinition Width="155" />
+                <ColumnDefinition Width="140" />
+                <ColumnDefinition Width="140" />
                 <ColumnDefinition Width="*" />
                 <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
@@ -36,8 +37,14 @@
                 <ComboBoxItem Content="Combo (Both)" Tag="both" />
             </ComboBox>
 
-            <TextBox x:Name="TxtSearch" Grid.Column="3" Margin="0,0,8,0" KeyDown="TxtSearch_KeyDown" />
-            <Button Grid.Column="4" Content="Search / Refresh" Click="BtnRefresh_Click" Style="{StaticResource PrimaryCyanButton}" />
+            <ComboBox x:Name="CmbResolution" Grid.Column="3" Margin="0,0,8,0" SelectionChanged="Filter_Changed">
+                <ComboBoxItem Content="All Resolutions" Tag="all" IsSelected="True" />
+                <ComboBoxItem Content="1920×720 Wide" Tag="1920x720" />
+                <ComboBoxItem Content="1280×720 Std" Tag="1280x720" />
+            </ComboBox>
+
+            <TextBox x:Name="TxtSearch" Grid.Column="4" Margin="0,0,8,0" KeyDown="TxtSearch_KeyDown" />
+            <Button Grid.Column="5" Content="Search / Refresh" Click="BtnRefresh_Click" Style="{StaticResource PrimaryCyanButton}" />
         </Grid>
 
         <Grid Grid.Row="1">

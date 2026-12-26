@@ -139,10 +139,14 @@ public final class JpuSplashBuilder {
         byte[] stockRaw = readFileBytes(stockSplashFile);
         List<SplashEntry> entries = parseSplashPartition(stockRaw);
 
-        byte[] jpg1920 = prepareJpuJpegFromFile(splash1920File, 1920, 720);
-        byte[] jpg1280 = prepareJpuJpegFromFile(
-                (optionalSplash1280File != null && optionalSplash1280File.isFile()) ? optionalSplash1280File : splash1920File,
-                1280, 720);
+        File src1920 = (splash1920File != null && splash1920File.isFile()) ? splash1920File : optionalSplash1280File;
+        File src1280 = (optionalSplash1280File != null && optionalSplash1280File.isFile()) ? optionalSplash1280File : splash1920File;
+        if (src1920 == null || !src1920.isFile()) {
+            throw new IOException("No Boot Image source file found in theme.");
+        }
+
+        byte[] jpg1920 = prepareJpuJpegFromFile(src1920, 1920, 720);
+        byte[] jpg1280 = prepareJpuJpegFromFile(src1280, 1280, 720);
 
         int replaced = 0;
         for (SplashEntry e : entries) {
@@ -151,19 +155,21 @@ public final class JpuSplashBuilder {
                     || "hyundaieco_1920x720".equals(e.name)
                     || "kia_1920x720".equals(e.name)
                     || "newkia_1920x720".equals(e.name)
-                    || "genesis_1920x720".equals(e.name)) {
-                // Only replace slots matching the car's brand family or Hyundai slots?
-                // Wait: replacing all brand 1920/1280 boot slots (leaving error/parking untouched!)
-                // means the same Boot Theme works on Hyundai Ioniq 5, Kia EV6, AND Genesis Gen5W!
+                    || "genesis_1920x720".equals(e.name)
+                    || "newgenesis_1920x720".equals(e.name)
+                    || "n_1920x720".equals(e.name)) {
                 if (e.width == 1920 && e.height == 720) {
                     e.data = jpg1920;
                     replaced++;
                 }
             } else if ("hyundai_1280x720".equals(e.name)
                     || "newhyundai_1280x720".equals(e.name)
+                    || "hyundaieco_1280x720".equals(e.name)
                     || "kia_1280x720".equals(e.name)
                     || "newkia_1280x720".equals(e.name)
-                    || "genesis_1280x720".equals(e.name)) {
+                    || "genesis_1280x720".equals(e.name)
+                    || "newgenesis_1280x720".equals(e.name)
+                    || "n_1280x720".equals(e.name)) {
                 if (e.width == 1280 && e.height == 720) {
                     e.data = jpg1280;
                     replaced++;
